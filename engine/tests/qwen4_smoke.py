@@ -7,6 +7,7 @@ import urllib.request
 parser = argparse.ArgumentParser()
 parser.add_argument("--url", default="http://127.0.0.1:18084/v1")
 parser.add_argument("--long", action="store_true", help="Send 144096 prompt tokens")
+parser.add_argument("--page", action="store_true", help="Cross the first 16K GPU index page")
 args = parser.parse_args()
 
 
@@ -36,10 +37,10 @@ def inventory(n):
     return "\n".join(lines)
 
 
-prompt = inventory(7200 if args.long else 170)
+prompt = inventory(7200 if args.long else 820 if args.page else 170)
 expected = ["COBALT-7194", "AMBER-4826", "JADE-2503"]
 answer, usage = ask(prompt)
-if usage["prompt_tokens"] != (144096 if args.long else 3496):
+if usage["prompt_tokens"] != (144096 if args.long else 16496 if args.page else 3496):
     raise SystemExit("Unexpected prompt length")
 if answer.split() != expected:
     raise SystemExit("Label retrieval failed")

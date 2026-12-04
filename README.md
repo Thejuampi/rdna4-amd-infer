@@ -1,5 +1,8 @@
 # <img src="docs/icons/chip.svg" width="24" height="24" align="absmiddle" alt=""/> rdna4-amd-infer: Local LLM Inference on the AMD Radeon RX 9070 XT (RDNA4 / gfx1201)
 
+**Qwen4 branch**  [Native Qwen4-35B-A3B on RX 9070 XT](engine/QWEN4.md) | [Windows builds](https://github.com/Thejuampi/rdna4-amd-infer/releases)
+
+
 **Inkling-2-Mini 26B IQ3_XXS / Saluki-27B Qwen3.8 IQ2-mix using a 16 GB RX 9070 XT, No ROCm install.** Inkling-2-Mini 26B decodes at up to **221 tok/s** and Saluki-27B (Qwen3.8) at **163 tok/s**, behind an OpenAI-compatible API.
 
 [**Live dashboard**](https://saloqt.github.io/rdna4-amd-infer/) · [Fast defaults](#fast-defaults-16-gb-vram) · [Watch the demo](#live-demo) · [Quick start](#quick-start-windows--linux) · [Benchmarks](#rx-9070-xt-benchmarks) · [FAQ](#faq)

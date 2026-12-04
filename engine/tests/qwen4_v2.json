@@ -1,0 +1,493 @@
+{
+  "model": "Qwen4-35B-A3B UD-IQ2_M + Q8_0 Engram",
+  "gpu": "RX 9070 XT 16 GiB",
+  "host": "Windows, i7-12700K, 16 GiB RAM",
+  "context": 262144,
+  "chunk": 1024,
+  "draft": 1,
+  "draft_shortlist": true,
+  "hot_kv": 8192,
+  "cache_every": 1024,
+  "graph": true,
+  "method": "Sequential localhost requests. Last five of each seven code requests. Input excludes cached tokens. Output is server-reported. Repeat follows mixed and 8376-token checks. After_page follows 16496-token retrieval. Only synthetic single-layer checks at 128K and 256K.",
+  "median_input_output_tps": {
+    "initial": [
+      3027.3,
+      208.3
+    ],
+    "repeat": [
+      3129.9,
+      209.6
+    ],
+    "after_page": [
+      3121.1,
+      208.2
+    ]
+  },
+  "process_gpu_bytes_after_repeat": {
+    "dedicated": 15642783744,
+    "shared": 41115648
+  },
+  "greedy_sha256_match_v1": "7 code and 3 mixed",
+  "binary_sha256": {
+    "ie-serve.exe": "a945ae215fb131f1286d6d1da3c58158b86f9278fc2c3b5592ccf4d024b3af55",
+    "qwen4.hsaco": "c8121c5d05f0a63606df07cf08d5c5bd2919f6ce1e00c20e9e66933d8d8f730b"
+  },
+  "code": {
+    "initial": [
+      {
+        "prompt": 1124,
+        "cached": 0,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 2317.5,
+        "output_tps": 150.4,
+        "prompt_ms": 485,
+        "output_ms": 425,
+        "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 0,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 2845.6,
+        "output_tps": 204.9,
+        "prompt_ms": 395,
+        "output_ms": 312,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3044.0,
+        "output_tps": 208.3,
+        "prompt_ms": 364,
+        "output_ms": 307,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3027.3,
+        "output_tps": 211.6,
+        "prompt_ms": 366,
+        "output_ms": 303,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3027.3,
+        "output_tps": 207.7,
+        "prompt_ms": 366,
+        "output_ms": 308,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 2962.6,
+        "output_tps": 209.5,
+        "prompt_ms": 374,
+        "output_ms": 305,
+        "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 2923.5,
+        "output_tps": 201.0,
+        "prompt_ms": 379,
+        "output_ms": 318,
+        "sha256": "84bad7245fa0f062d1ea22dae6070316c1693f07d1e62ad632b448bec7a03d28",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      }
+    ],
+    "repeat": [
+      {
+        "prompt": 1124,
+        "cached": 0,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 2919.5,
+        "output_tps": 207.1,
+        "prompt_ms": 385,
+        "output_ms": 309,
+        "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3103.6,
+        "output_tps": 208.9,
+        "prompt_ms": 357,
+        "output_ms": 306,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3138.8,
+        "output_tps": 210.9,
+        "prompt_ms": 353,
+        "output_ms": 303,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3138.8,
+        "output_tps": 208.7,
+        "prompt_ms": 353,
+        "output_ms": 307,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3129.9,
+        "output_tps": 209.8,
+        "prompt_ms": 354,
+        "output_ms": 305,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3129.9,
+        "output_tps": 208.6,
+        "prompt_ms": 354,
+        "output_ms": 307,
+        "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3129.9,
+        "output_tps": 209.6,
+        "prompt_ms": 354,
+        "output_ms": 305,
+        "sha256": "84bad7245fa0f062d1ea22dae6070316c1693f07d1e62ad632b448bec7a03d28",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      }
+    ],
+    "after_page": [
+      {
+        "prompt": 1124,
+        "cached": 0,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 2882.1,
+        "output_tps": 204.9,
+        "prompt_ms": 390,
+        "output_ms": 312,
+        "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3138.8,
+        "output_tps": 209.6,
+        "prompt_ms": 353,
+        "output_ms": 305,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3121.1,
+        "output_tps": 208.2,
+        "prompt_ms": 355,
+        "output_ms": 307,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3129.9,
+        "output_tps": 207.8,
+        "prompt_ms": 354,
+        "output_ms": 308,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3121.1,
+        "output_tps": 206.1,
+        "prompt_ms": 355,
+        "output_ms": 311,
+        "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3121.1,
+        "output_tps": 209.1,
+        "prompt_ms": 355,
+        "output_ms": 306,
+        "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+      },
+      {
+        "prompt": 1124,
+        "cached": 16,
+        "output": 64,
+        "temperature": 0,
+        "input_tps": 3112.4,
+        "output_tps": 209.4,
+        "prompt_ms": 356,
+        "output_ms": 306,
+        "sha256": "84bad7245fa0f062d1ea22dae6070316c1693f07d1e62ad632b448bec7a03d28",
+        "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+      }
+    ]
+  },
+  "mixed": [
+    {
+      "prompt": 48,
+      "cached": 16,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 273.5,
+      "output_tps": 142.2,
+      "prompt_ms": 117,
+      "output_ms": 788,
+      "sha256": "97ff347c30565159b16bd5e644692c70b21b228398012d1205fc2248c4445108",
+      "sample": "# \u00cdndices en bases de datos\n\n## \u00bfQu\u00e9 es un \u00edndice?\n\nUn \u00edndice es una **estructur"
+    },
+    {
+      "prompt": 41,
+      "cached": 16,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 247.5,
+      "output_tps": 147.6,
+      "prompt_ms": 101,
+      "output_ms": 759,
+      "sha256": "962a7a8a659b6b7ff083446e87948ddb44017db9730f161790bdc8ae5d72afca",
+      "sample": "# LRU Cache Implementation in Python\n\n## Core Concept\n\nAn LRU (Least Recently Us"
+    },
+    {
+      "prompt": 45,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 291.7,
+      "output_tps": 121.7,
+      "prompt_ms": 96,
+      "output_ms": 920,
+      "sha256": "f38ed729c5cb6ca0f88915da266fac3ad2f385926aa7a812137c7623ce02ea74",
+      "sample": "# La luz que no apagaba\n\nEl faro de Cabo Polonio llevaba cuarenta a\u00f1os sin encen"
+    },
+    {
+      "prompt": 50,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 559.3,
+      "output_tps": 166.7,
+      "prompt_ms": 59,
+      "output_ms": 672,
+      "sha256": "c6c085bed45ccb04f0886527db9c2657005bd6abf0ba6b8affd34bb9a8028116",
+      "sample": "# \u00cdndices en bases de datos\n\n## \u00bfQu\u00e9 es un \u00edndice?\n\nUn \u00edndice es una **estructur"
+    },
+    {
+      "prompt": 43,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 342.1,
+      "output_tps": 171.4,
+      "prompt_ms": 76,
+      "output_ms": 653,
+      "sha256": "8e1d0aa53c6ca3d8bd5379aba653cd21bea54cd061582069d38b5b75204ef41d",
+      "sample": "# LRU Cache Implementation in Python\n\n## Core Concept\n\nAn LRU (Least Recently Us"
+    },
+    {
+      "prompt": 47,
+      "cached": 19,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 444.4,
+      "output_tps": 112.5,
+      "prompt_ms": 63,
+      "output_ms": 995,
+      "sha256": "a0f008997ba680c8405c8f64a7fda7c72a961c9465e4e03043ef6a6e4d568e89",
+      "sample": "# La marea de don Alvaro\n\nLa casa de don Alvaro estaba en el kil\u00f3metro 312 de la"
+    }
+  ],
+  "retrieval": {
+    "check": [
+      {
+        "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+        "usage": {
+          "prompt_tokens": 3496,
+          "completion_tokens": 24,
+          "total_tokens": 3520,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "response_token/s": 167.2,
+          "prompt_token/s": 2811,
+          "prompt_ms": 1244,
+          "response_ms": 144
+        }
+      },
+      {
+        "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+        "usage": {
+          "prompt_tokens": 3496,
+          "completion_tokens": 24,
+          "total_tokens": 3520,
+          "prompt_tokens_details": {
+            "cached_tokens": 3495
+          },
+          "response_token/s": 193.2,
+          "prompt_token/s": 58,
+          "prompt_ms": 17,
+          "response_ms": 124
+        }
+      },
+      {
+        "answer": "COBALT-7194\nAMBER-4826\nJADE-2508",
+        "usage": {
+          "prompt_tokens": 3496,
+          "completion_tokens": 24,
+          "total_tokens": 3520,
+          "prompt_tokens_details": {
+            "cached_tokens": 2048
+          },
+          "response_token/s": 189.9,
+          "prompt_token/s": 2605,
+          "prompt_ms": 556,
+          "response_ms": 126
+        }
+      }
+    ],
+    "tail": [
+      {
+        "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+        "usage": {
+          "prompt_tokens": 8376,
+          "completion_tokens": 24,
+          "total_tokens": 8400,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "response_token/s": 189.7,
+          "prompt_token/s": 2941,
+          "prompt_ms": 2848,
+          "response_ms": 126
+        }
+      }
+    ],
+    "page": [
+      {
+        "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+        "usage": {
+          "prompt_tokens": 16496,
+          "completion_tokens": 24,
+          "total_tokens": 16520,
+          "prompt_tokens_details": {
+            "cached_tokens": 16
+          },
+          "response_token/s": 171.8,
+          "prompt_token/s": 2845,
+          "prompt_ms": 5793,
+          "response_ms": 140
+        }
+      },
+      {
+        "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+        "usage": {
+          "prompt_tokens": 16496,
+          "completion_tokens": 24,
+          "total_tokens": 16520,
+          "prompt_tokens_details": {
+            "cached_tokens": 16495
+          },
+          "response_token/s": 168.5,
+          "prompt_token/s": 57,
+          "prompt_ms": 18,
+          "response_ms": 142
+        }
+      },
+      {
+        "answer": "COBALT-7194\nAMBER-4826\nJADE-2508",
+        "usage": {
+          "prompt_tokens": 16496,
+          "completion_tokens": 24,
+          "total_tokens": 16520,
+          "prompt_tokens_details": {
+            "cached_tokens": 12288
+          },
+          "response_token/s": 174.8,
+          "prompt_token/s": 2551,
+          "prompt_ms": 1650,
+          "response_ms": 137
+        }
+      }
+    ]
+  },
+  "synthetic": [
+    "PASS 131071 selected groups, mapped values and attention sums",
+    "PASS 131072 selected groups, mapped values and attention sums",
+    "Median ms per layer, scores + selection + staging + attention only 0.304",
+    "PASS 262143 selected groups, mapped values and attention sums",
+    "PASS 262144 selected groups, mapped values and attention sums",
+    "Median ms per layer, scores + selection + staging + attention only 0.401",
+    "PASS 1024-token routing with concentrated experts",
+    "PASS draft vocabulary mapping and target ID recovery"
+  ]
+}

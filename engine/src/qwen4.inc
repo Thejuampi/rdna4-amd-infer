@@ -26,10 +26,11 @@ typedef struct {
   unsigned mtp, verify, pending, proposal, prior[2], tried, hits;
   float *hidden, *mx, *emb;
   void *pinned[260];
-  unsigned npin, hot, pages;
+  unsigned npin, hot, pages, index_pages;
   unsigned char *arena;
   size_t left;
   unsigned *scratch, *best, selected, other;
+  unsigned *short_map, short_mode, misses;
   float *draft_logits, *cv, *ov;
   unsigned *ci, *oi;
   q4hc end;
@@ -40,15 +41,15 @@ typedef struct {
   hipStream_t stream;
   unsigned char *state, *undo;
   size_t state_bytes;
-  void *graph_exec[9], *position;
+  void *graph_exec[13], *position;
   int graphs;
   float *x, *norm, *low, *inj, *up, *in, *a, *c, *d, *e, *f, *g, *h, *j, *tmp, *logits, *freq, *phist;
   void *stage, *map, *list, *worklist, *quant, *ids, *scores, *sel;
   float *input, *ahead;
-  unsigned ahead_ids[256], ahead_prev[2], ahead_count;
+  unsigned ahead_ids[1024], ahead_prev[2], ahead_count;
   unsigned char *snap[4];
   unsigned saved[4][3];
-  hipFunction_t fn[64];
+  hipFunction_t fn[80];
 } q4gpu;
 static void *q4alloc(q4gpu *b, size_t n) {
   /* Suballocate small tensors to avoid thousands of WDDM allocations. */
@@ -165,8 +166,20 @@ static void q4weights(q4gpu *b, gguf_file *g) {
   const size_t recurrent = 30 * 32 * 128 * 128 * 4;
   b->state_bytes = recurrent + 30 * 4 * 8192 * 4 + (10 + b->mtp) * 2048 + 10 * 8192 * 4 + b->mtp * 32768;
   b->state = q4alloc(b, b->state_bytes);
+  /* Attention partials and index scores have disjoint lifetimes. During
+   * two-row verification only their first two rows are live, leaving
+   * room for the recurrent undo image until the next commit or rollback. */
+  size_t row = 16 * 32 * 258 * sizeof(float), score = b->stride * sizeof(float);
+  size_t scratch = row * (b->T < 128 ? b->T : 128);
+  if (scratch < score * 128)
+    scratch = score * 128;
+  size_t offset = 2 * (row > score ? row : score);
+  if (b->mtp && scratch < offset + recurrent)
+    scratch = offset + recurrent;
+  b->tmp = q4alloc(b, scratch);
+  b->scores = b->tmp;
   if (b->mtp)
-    b->undo = q4alloc(b, recurrent);
+    b->undo = (unsigned char *)b->tmp + offset;
   size_t off = 0, tail = recurrent;
   for (l = 0; l < 40 + (int)b->mtp; l++) {
     if (l == 40) {
@@ -215,7 +228,7 @@ static void q4weights(q4gpu *b, gguf_file *g) {
       v->kv = q4alloc(b, (size_t)b->hot * 576);
       if (b->hot < b->ctx)
         v->cold = q4alloc(b, ((b->ctx - b->hot + 4095) / 4096) * sizeof(void *));
-      v->pool = q4alloc(b, (size_t)b->stride * 256);
+      v->pool = q4alloc(b, ((b->stride + 4095) / 4096) * sizeof(void *));
       v->hist = b->state + tail;
       tail += 2048;
     }
@@ -244,8 +257,6 @@ static void q4embed(q4gpu *b, unsigned id, float *x) {
     for (int i = 0; i < 32; i++)
       x[j * 32 + i] = d * nl[p[2 + i % 16] >> (i / 16 * 4) & 15];
   }
-  for (int h = 1; h < 4; h++)
-    memcpy(x + h * 2048, x, 8192);
 }
 typedef struct {
   q4gpu *b;
@@ -263,7 +274,7 @@ static void *q4rows(void *arg) {
     unsigned id = ids[t];
     if (id >= 248320)
       ie_die("Qwen4 token out of range");
-    float *x = dst + 8192 * t, *y = dst + 8192 * T + 2048 * t;
+    float *x = dst + 2048 * t, *y = dst + 2048 * T + 2048 * t;
     q4embed(b, id, x);
     uint64_t key = id * b->mul[0] ^ (uint64_t)prev[2 * t + 1] * b->mul[1];
     for (int h = 0; h < 16; h++) {
@@ -284,7 +295,7 @@ static void q4prepare(q4gpu *b, const unsigned *ids, unsigned T, float *dst) {
 
   /* A boundary resets both hash inputs after that token. Keep per-token
    * history separately so a later boundary never changes an earlier row. */
-  unsigned history[512], a = b->prev[1], c = b->prev[0];
+  unsigned history[2048], a = b->prev[1], c = b->prev[0];
   for (unsigned t = 0; t < T; t++) {
     history[2 * t] = a;
     history[2 * t + 1] = c;
@@ -329,8 +340,9 @@ static void q4input(q4gpu *b, const unsigned *ids, unsigned T) {
     b->prev[1] = id == 248044 ? 248044 : b->prev[0];
     b->prev[0] = id;
   }
-  HIP(H.Memcpy(b->x, b->input, T * 8192 * 4, hipMemcpyHostToDevice));
-  HIP(H.Memcpy(b->j, b->input + 8192 * T, T * 2048 * 4, hipMemcpyHostToDevice));
+  HIP(H.Memcpy(b->emb, b->input, T * 2048 * 4, hipMemcpyHostToDevice));
+
+  HIP(H.Memcpy(b->j, b->input + 2048 * T, T * 2048 * 4, hipMemcpyHostToDevice));
 }
 enum {
   QFN_qpack,
@@ -386,6 +398,13 @@ enum {
   QFN_mark_stage,
   QFN_stage_kv,
   QFN_prepare_delta,
+  QFN_conv_tail,
+  QFN_iq18,
+  QFN_iq21,
+  QFN_iq22,
+  QFN_expand4,
+  QFN_shortlist,
+  QFN_draft_head,
   QFN_narrow0,
   QFN_narrow8,
   QFN_narrow12,
@@ -393,7 +412,7 @@ enum {
   QFN_narrow14,
   QFN_narrow30
 };
-_Static_assert(QFN_narrow30 < 64, "Qwen4 kernel table capacity");
+_Static_assert(QFN_narrow30 < 80, "Qwen4 kernel table capacity");
 #define QCALL(name, nx, ny, nz, ...)                                                                                   \
   do {                                                                                                                 \
     hipFunction_t *fp = &b->fn[QFN_##name];                                                                            \
@@ -498,6 +517,18 @@ static void q4mm(q4gpu *b, q4mat w, float *x, float *y, unsigned T, unsigned mod
     }
 #undef GROUP
   }
+  if (mode) {
+#define IQ(t)                                                                                                          \
+  case t:                                                                                                              \
+    QCALL(iq##t, w.m / 8, T, 8, &w.p, &b->quant, &y, &b->ids, &w.n, &w.m, &w.bytes, &mode);                            \
+    return
+    switch (w.t) {
+      IQ(18);
+      IQ(21);
+      IQ(22);
+    }
+#undef IQ
+  }
   QCALL(mm, (w.m + 7) / 8, T, mode ? 8 : 1, &w.p, &x, &b->quant, &y, &b->ids, &w.t, &w.n, &w.m, &w.bytes, &mode);
 }
 #define MM(w, x, y) q4mm(b, w, x, y, T, 0)
@@ -523,16 +554,20 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
       q4norm(b, b->x, b->pqn, b->e, T);
       QCALL(pleg, 1, T, 1, &b->d, &b->e, &b->c, &b->a);
       q4norm(b, b->a, b->pcn, b->d, T);
-      QCALL(conv, 32, 1, 1, &b->d, &b->phist, &b->pc.p, &b->a, &b->x, &T, &b->position, &one);
+      QCALL(conv, 32, T >= 16 ? T : 1, 1, &b->d, &b->phist, &b->pc.p, &b->a, &b->x, &T, &b->position, &one);
+      if (T >= 16)
+        QCALL(conv_tail, 32, 10, 1, &b->d, &b->phist, &T, &b->position, &one);
     }
     q4mix(b, v->att, T, 0);
     if (!warm)
       MM(v->q, b->in, b->a);
     if (l < 40 && l % 4 != 3) {
       MM(v->ba, b->in, b->c);
-      QCALL(conv, 32, 1, 1, &b->a, &v->hist, &v->conv.p, &b->d, &b->x, &T, &b->position, &zero);
+      QCALL(conv, 32, T >= 16 ? T : 1, 1, &b->a, &v->hist, &v->conv.p, &b->d, &b->x, &T, &b->position, &zero);
+      if (T >= 16)
+        QCALL(conv_tail, 32, 4, 1, &b->a, &v->hist, &T, &b->position, &zero);
       QCALL(prepare_delta, 4, T, 1, &b->d, &b->c, &v->a.p, &v->bias.p, &b->f);
-      QCALL(delta, 512, 1, 1, &b->d, &b->c, &b->f, &v->state, &b->e, &T, &v->undo, &b->verify);
+      QCALL(delta, 128, 1, 1, &b->d, &b->c, &b->f, &v->state, &b->e, &T, &v->undo, &b->verify);
       QCALL(dgate, 4, T, 1, &b->e, &v->norm.p, &b->a);
     } else {
       MM(v->k, b->in, b->c);
@@ -548,9 +583,14 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
       if (warm)
         continue;
       if (pos + T > 2048) {
-        QCALL(scores, ((replay ? b->stride : (pos + T) / 4) + 7) / 8, T, 1, &b->c, &v->pool, &b->scores, &b->stride,
-              &b->position);
-        QCALL(select512, 1, T, 1, &b->scores, &b->sel, &b->stride, &b->position);
+        for (unsigned offset = 0; offset < T; offset += 128) {
+          unsigned count = T - offset < 128 ? T - offset : 128;
+          float *query = b->c + 512 * offset;
+          unsigned *ids = (unsigned *)b->sel + 512 * offset;
+          QCALL(scores, ((replay ? b->stride : (pos + offset + count) / 4) + 7) / 8, count, 1, &query, &v->pool,
+                &b->scores, &b->stride, &b->position, &offset);
+          QCALL(select512, 1, count, 1, &b->scores, &ids, &b->stride, &b->position, &offset);
+        }
       }
       if (b->hot < b->ctx && (pos + T > b->hot || (replay && pos + T > 2048))) {
         QCALL(reset_stage, (b->stride + 255) / 256, 1, 1, &b->map, &b->list, &b->stride, &b->position, &T, &b->hot);
@@ -558,8 +598,14 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
         QCALL(stage_kv, T * 513 < 8192 ? T * 513 : 8192, 1, 1, &v->cold, &b->stage, &b->map, &b->list, &b->position, &T,
               &b->hot);
       }
-      QCALL(attend, 4, T, 16, &b->f, &v->kv, &v->cold, &b->hot, &b->stage, &b->map, &b->sel, &b->tmp, &b->position);
-      QCALL(finishatt, 16, T, 1, &b->tmp, &b->a, &b->e);
+      for (unsigned offset = 0; offset < T; offset += 128) {
+        unsigned count = T - offset < 128 ? T - offset : 128;
+        float *query = b->f + 4096 * offset, *gate = b->a + 8192 * offset, *dest = b->e + 4096 * offset;
+        unsigned *ids = (unsigned *)b->sel + 512 * offset;
+        QCALL(attend, 4, count, 4, &query, &v->kv, &v->cold, &b->hot, &b->stage, &b->map, &ids, &b->tmp, &b->position,
+              &offset);
+        QCALL(finishatt, 16, count, 1, &b->tmp, &gate, &dest);
+      }
     }
     MM(v->o, b->e, b->c);
     QCALL(inject, 32, T, 1, &b->x, &b->c, &b->inj);
@@ -582,10 +628,10 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
     QCALL(inject, 32, T, 1, &b->x, &b->e, &b->inj);
   }
 }
-static void q4reduce(q4gpu *b, float *v, unsigned rows) {
+static void q4reduce(q4gpu *b, float *v, unsigned rows, unsigned *map, unsigned n) {
   unsigned zero = 0, one = 1;
-  QCALL(winners, 256, rows, 1, &v, &b->scratch, &b->best, &zero);
-  QCALL(winners, 1, rows, 1, &v, &b->scratch, &b->best, &one);
+  QCALL(winners, 256, rows, 1, &v, &b->scratch, &b->best, &zero, &map, &n);
+  QCALL(winners, 1, rows, 1, &v, &b->scratch, &b->best, &one, &map, &n);
 }
 static unsigned q4winner(q4gpu *b, unsigned row) {
   unsigned id;
@@ -601,9 +647,12 @@ static void q4remember(q4gpu *b, unsigned row) {
  * needs a vocabulary projection. Its logits never reach the sampler. */
 static unsigned q4draft(q4gpu *b, float *embedding, unsigned pos, unsigned T, int predict) {
   HIP(H.Memcpy(b->position, &pos, 4, hipMemcpyHostToDevice));
-  HIP(H.Memcpy(b->emb, embedding, T * 32768, hipMemcpyHostToDevice));
+  HIP(H.Memcpy(b->emb, embedding, T * 8192, hipMemcpyHostToDevice));
   int replay = b->graphs && T == 1;
-  unsigned gi = 4 + 2 * predict + (pos >= 2048);
+  /* After consecutive misses use the full draft vocabulary until a hit.
+   * The target always projects all rows and owns the sampling decision. */
+  unsigned limited = predict && b->short_mode && b->misses < 2;
+  unsigned gi = limited ? 9 + 2 * b->selected + (pos >= 2048) : 4 + 2 * predict + (pos >= 2048);
   if (replay && b->graph_exec[gi])
     goto launch_draft;
   if (replay)
@@ -619,8 +668,15 @@ static unsigned q4draft(q4gpu *b, float *embedding, unsigned pos, unsigned T, in
   q4blocks(b, 40, 41, pos, T, replay, !predict);
   if (predict) {
     q4mix(b, b->mend, 1, 1);
-    q4mm(b, b->head, b->in, b->draft_logits, 1, 0);
-    q4reduce(b, b->draft_logits, 1);
+    if (limited) {
+      float *last = b->logits + b->selected * 248320;
+      QCALL(shortlist, 153, 1, 1, &last, &b->short_map);
+      QCALL(draft_head, 6624, 1, 1, &b->head.p, &b->in, &b->draft_logits, &b->short_map, &b->head.bytes);
+      q4reduce(b, b->draft_logits, 1, b->short_map, 52992);
+    } else {
+      q4mm(b, b->head, b->in, b->draft_logits, 1, 0);
+      q4reduce(b, b->draft_logits, 1, NULL, 248320);
+    }
   }
   b->x = target;
   if (replay) {
@@ -650,6 +706,16 @@ static void q4rollback(q4gpu *b) {
 /* Append mapped 4096-token pages only as the sequence grows. The
  * device page tables stay at fixed addresses across graph replays. */
 static void q4reserve(q4gpu *b, unsigned end) {
+  /* Device-resident FP16 index pages grow with the conversation. The
+   * table address is stable for graph replay and prefix restoration. */
+  while (end > b->index_pages * 16384) {
+    for (unsigned i = 0; i < 40 + b->mtp; i++)
+      if (b->l[i].kv) {
+        void *page = q4alloc(b, 4096 * 256);
+        HIP(H.Memcpy((void **)b->l[i].pool + b->index_pages, &page, sizeof page, hipMemcpyHostToDevice));
+      }
+    b->index_pages++;
+  }
   const size_t layer_bytes = 4096 * 576;
   while (end > b->hot + 4096 * b->pages) {
     void *page;
@@ -676,7 +742,10 @@ static void q4run(backend *base, int sec, const uint32_t *tokens, uint32_t T, ui
     b->prev[0] = b->prev[1] = 248044;
   }
   q4reserve(b, pos + T);
+  if (!b->verify)
+    b->misses = 0;
   q4input(b, tokens, T);
+  QCALL(expand4, 32, T, 1, &b->emb, &b->x);
   HIP(H.Memcpy(b->position, &pos, 4, hipMemcpyHostToDevice));
   /* One graph for the dense prefix, one for sparse attention. The current
    * position lives on device so replay never reuses a captured offset. */
@@ -724,7 +793,7 @@ static void q4run(backend *base, int sec, const uint32_t *tokens, uint32_t T, ui
   q4mix(b, b->end, rows, 1);
   b->x = save;
   q4mm(b, b->head, b->in, b->logits, rows, 0);
-  q4reduce(b, b->logits, rows);
+  q4reduce(b, b->logits, rows, NULL, 248320);
   if (replay) {
     void *graph = NULL;
     HIP(H.StreamEndCapture(b->stream, &graph));
@@ -775,12 +844,15 @@ static uint32_t q4step(backend *base, uint32_t tok, uint32_t pos, float *logits,
   q4gpu *b = (q4gpu *)base;
   if (b->pending && pos + 1 == b->pos && tok == b->proposal) {
     b->hits++;
+    b->misses = 0;
     b->pending = 0;
-    q4draft(b, b->input + 8192, pos, 1, 0);
+    q4draft(b, b->input + 2048, pos, 1, 0);
     q4remember(b, 1);
     b->selected = 1;
     out = b->other;
   } else {
+    if (b->pending)
+      b->misses++;
     q4rollback(b);
     if (b->mtp && pos && pos == b->pos && pos + 1 < b->ctx) {
       q4reserve(b, pos + 2);
@@ -842,7 +914,7 @@ static void q4snap(backend *base, int save, int slot, int hbuf, uint32_t pos) {
 }
 static void q4close(backend *base) {
   q4gpu *b = (q4gpu *)base;
-  for (int i = 0; i < 9; i++)
+  for (int i = 0; i < 13; i++)
     if (b->graph_exec[i])
       HIP(H.GraphExecDestroy(b->graph_exec[i]));
   for (unsigned i = 0; i < b->count; i++)
@@ -862,8 +934,8 @@ static void q4close(backend *base) {
   free(b);
 }
 backend *qwen4_open(gguf_file *g, graph *gr, unsigned ctx, unsigned T, const char *hsaco, unsigned draft) {
-  if (!ctx || ctx > 1048576 || !T || T > ctx || T > 256)
-    ie_die("Qwen4 requires --chunk 1..256 and a valid context");
+  if (!ctx || ctx > 1048576 || !T || T > ctx || T > 1024)
+    ie_die("Qwen4 requires --chunk 1..1024 and a valid context");
   hip_load();
   HIP(H.Init(0));
   HIP(H.SetDevice(0));
@@ -907,30 +979,40 @@ backend *qwen4_open(gguf_file *g, graph *gr, unsigned ctx, unsigned T, const cha
   if (b->mtp && T < 2)
     ie_die("MTP requires chunk >= 2");
   q4weights(b, g);
+  b->short_mode =
+      b->mtp && b->head.t == 13 && getenv("IE_Q4_DRAFT_SHORTLIST") && atoi(getenv("IE_Q4_DRAFT_SHORTLIST")) == 1;
+  if (b->short_mode)
+    b->short_map = q4alloc(b, 52992 * 4);
 #define BUF(name, n) b->name = q4alloc(b, (size_t)T * (n) * 4)
   if (b->mtp) {
     BUF(mx, 8192);
-    BUF(emb, 8192);
   }
   BUF(x, 8192);
-  BUF(norm, 8192);
+
   BUF(low, 256);
   BUF(inj, 4);
-  BUF(up, 8192);
+
+  /* The embedding is consumed before the first HC up projection. */
+
   BUF(in, 2048);
   BUF(a, 16384);
   BUF(c, 4096);
   BUF(d, 8192);
   BUF(e, 8192);
+  /* HC normalization can run in place on d. The embedding and HC up
+   * projection are consumed before the layer writes the attention result. */
+  b->norm = b->d;
+  b->up = b->e;
+  b->emb = b->e;
   BUF(f, 4096);
   BUF(g, 8);
   BUF(h, 1);
   BUF(j, 2048);
-  BUF(tmp, 16 * 32 * 258);
-  BUF(quant, 8192);
+
+  BUF(quant, 1280);
   BUF(ids, 8);
   b->worklist = q4alloc(b, (1 + 18 * (256 + (T + 1) / 2)) * 4);
-  BUF(scores, b->stride);
+
   BUF(sel, 512);
 #undef BUF
   b->logits = q4alloc(b, 248320 * 4 * (1 + b->mtp));
@@ -958,10 +1040,10 @@ backend *qwen4_open(gguf_file *g, graph *gr, unsigned ctx, unsigned T, const cha
   for (int i = 0; i < 32; i++)
     freq[i] = powf(1e7f, -i / 32.f);
   HIP(H.Memcpy(b->freq, freq, 128, hipMemcpyHostToDevice));
-  b->ahead = malloc(T * 10240 * 4);
+  b->ahead = malloc(T * 4096 * 4);
   if (!b->ahead)
     ie_die("Qwen4 staging allocation");
-  b->input = malloc(T * 10240 * 4);
+  b->input = malloc(T * 4096 * 4);
   if (!b->input)
     ie_die("Qwen4 host allocation");
   fprintf(stderr, "Qwen4 native gfx1201: %.1f MiB device allocations, context %u, chunk %u, mapped Q8 Engram\n",

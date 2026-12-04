@@ -2793,7 +2793,11 @@ static uint32_t prefill_range(backend *b, const graph *g, const uint32_t *toks, 
       }
     }
     b->ext_rows = has_img ? erows : NULL;
+    b->next_tokens = toks + p0 + T;
+    b->next_count = next_chunk_len(end - p0 - T, chunk);
     b->run(b, 0, toks + p0, T, p0, 1, is_last ? a : NULL, NULL);
+    b->next_tokens = NULL;
+    b->next_count = 0;
     b->accept(b, T - 1);
     if (is_last) last = a[T - 1];
     if (g->df_feat >= 0 || g->ds_feat >= 0)

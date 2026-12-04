@@ -34,14 +34,39 @@ static inline float sh(float a, unsigned i) {
   v.u = __builtin_amdgcn_ds_bpermute(i * 4, v.u);
   return v.f;
 }
+/* Same gfx12 row exchanges as ie_kernels.c, in the original reduction order. */
+static inline float xor4(float a, unsigned m) {
+  union {
+    float f;
+    int i;
+  } v = {a};
+  switch (m) {
+  case 16:
+    v.i = __builtin_amdgcn_permlanex16(v.i, v.i, 0x76543210, 0xfedcba98, 0, 0);
+    break;
+  case 8:
+    v.i = __builtin_amdgcn_update_dpp(0, v.i, 0x168, 15, 15, 1);
+    break;
+  case 4:
+    v.i = __builtin_amdgcn_update_dpp(0, v.i, 0x164, 15, 15, 1);
+    break;
+  case 2:
+    v.i = __builtin_amdgcn_update_dpp(0, v.i, 0x162, 15, 15, 1);
+    break;
+  default:
+    v.i = __builtin_amdgcn_update_dpp(0, v.i, 0x161, 15, 15, 1);
+    break;
+  }
+  return v.f;
+}
 static inline float sum(float a) {
   for (int j = 16; j; j /= 2)
-    a += sh(a, I ^ j);
+    a += xor4(a, j);
   return a;
 }
 static inline float mx(float a) {
   for (int j = 16; j; j /= 2)
-    a = __builtin_fmaxf(a, sh(a, I ^ j));
+    a = __builtin_fmaxf(a, xor4(a, j));
   return a;
 }
 static inline float ex(float a) { return __builtin_amdgcn_exp2f(a * 1.44269504089f); }
@@ -173,26 +198,33 @@ K pleg(F k, F q, F v, F y) {
   for (unsigned j = I; j < 2048; j += 32)
     y[b + j] = a * v[Y * 2048 + j];
 }
-/* History rings are advanced by a single work item per channel, in token order. */
+/* A long chunk reads its own history directly from the input matrix.
+ * Commit only the final ring after all readers have finished. For short
+ * verification pairs keep the serial update, including the rollback slot. */
+K conv_tail(F x, F hist, unsigned T, U position, unsigned ple) {
+  unsigned j = X * 256 + L, ring = ple ? 10 : 4, t = T - ring + Y;
+  hist[((*position + t) % ring) * 8192 + j] = x[t * (ple ? 8192 : 12288) + j];
+}
 K conv(F x, F hist, B w, F y, F residual, unsigned T, U position, unsigned ple) {
-  unsigned pos = *position;
-  unsigned j = X * 256 + L, d = ple ? 3 : 1, ring = 3 * d + 1;
-  for (unsigned t = 0; t < T; t++) {
+  unsigned pos = *position, j = X * 256 + L, d = ple ? 3 : 1, ring = 3 * d + 1, stride = ple ? 8192 : 12288;
+  for (unsigned t = T >= 16 ? Y : 0; t < (T >= 16 ? Y + 1 : T); t++) {
     unsigned p = pos + t, i = t * 8192 + j;
-    hist[(p % ring) * 8192 + j] = x[t * (ple ? 8192 : 12288) + j];
     float a = 0;
+#pragma unroll
     for (unsigned h = 0; h < 4; h++)
-      if (p >= h * d)
-        a +=
-            hist[((p - h * d) % ring) * 8192 + j] * (ple ? (float)((G half *)w)[4 * j + 3 - h] : ((F)w)[4 * j + 3 - h]);
+      if (p >= h * d) {
+        float u = t >= h * d ? x[(t - h * d) * stride + j] : hist[((p - h * d) % ring) * 8192 + j];
+        a += u * (ple ? (float)((G half *)w)[4 * j + 3 - h] : ((F)w)[4 * j + 3 - h]);
+      }
+    if (T < 16)
+      hist[(p % ring) * 8192 + j] = x[t * stride + j];
     if (ple)
       residual[i] += y[i] + sil(a);
     else
       y[i] = sil(a);
   }
 }
-/* Each wave carries one column of the DeltaNet state across the chunk.
- * GGUF stores the value heads in tiled order (h modulo 16). */
+
 /* One wave prepares a head once. The 128 recurrent columns reuse
  * normalized keys, query scale, decay and beta without changing the
  * order of the recurrent floating point updates. */
@@ -221,39 +253,45 @@ K prepare_delta(F x, F ba, F A, F bias, F scale) {
     ba[Y * 64 + h] = sig(ba[Y * 64 + h]);
   }
 }
+/* Four state columns reuse the same normalized key and query. Each
+ * column retains the original wave reduction and update order. */
 K delta(F x, F ba, F scale, F state, F out, unsigned T, F undo, unsigned verify) {
-  unsigned h = W / 128, j = W % 128;
-  float s[4];
-  state += W * 128 + I;
-  for (int z = 0; z < 4; z++)
-    s[z] = state[32 * z];
+  unsigned row = 4 * W, h = row / 128;
+  float st[4][4];
+  for (int u = 0; u < 4; u++)
+    for (int z = 0; z < 4; z++)
+      st[u][z] = state[(row + u) * 128 + I + 32 * z];
+#pragma unroll 2
   for (unsigned t = 0; t < T; t++) {
-    F p = x + t * 8192 + (h % 16) * 128 + I;
-    float q[4], k[4], a = scale[t * 16 + h % 16];
+    F p = x + t * 8192 + h % 16 * 128 + I;
+    float k[4], q[4], decay = ba[t * 64 + 32 + h], beta = ba[t * 64 + h], a = scale[t * 16 + h % 16];
     for (int z = 0; z < 4; z++) {
       q[z] = p[32 * z];
       k[z] = p[2048 + 32 * z];
     }
-    float decay = ba[t * 64 + 32 + h], v = 0;
-    for (int z = 0; z < 4; z++) {
-      s[z] *= decay;
-      v += s[z] * k[z];
+#pragma unroll
+    for (unsigned u = 0; u < 4; u++) {
+      float v = 0, y = 0;
+      for (int z = 0; z < 4; z++) {
+        st[u][z] *= decay;
+        v += st[u][z] * k[z];
+      }
+      v = (x[t * 8192 + 4096 + row + u] - sum(v)) * beta;
+      for (int z = 0; z < 4; z++) {
+        st[u][z] += k[z] * v;
+        y += st[u][z] * q[z];
+      }
+      if (!t && verify)
+        for (int z = 0; z < 4; z++)
+          undo[(row + u) * 128 + I + 32 * z] = st[u][z];
+      y = sum(y);
+      if (!I)
+        out[t * 4096 + row + u] = a * y;
     }
-    v = (x[t * 8192 + 4096 + W] - sum(v)) * ba[t * 64 + h];
-    float y = 0;
-    for (int z = 0; z < 4; z++) {
-      s[z] += k[z] * v;
-      y += s[z] * q[z];
-    }
-    if (verify && !t)
-      for (int z = 0; z < 4; z++)
-        undo[W * 128 + I + 32 * z] = s[z];
-    y = sum(y);
-    if (!I)
-      out[t * 4096 + W] = a * y;
   }
-  for (int z = 0; z < 4; z++)
-    state[32 * z] = s[z];
+  for (int u = 0; u < 4; u++)
+    for (int z = 0; z < 4; z++)
+      state[(row + u) * 128 + I + 32 * z] = st[u][z];
 }
 K dgate(F x, F w, F z) {
   x += Y * 4096 + W * 128;
@@ -321,7 +359,7 @@ K combine(F shared, F routed, F sg, F probs) {
  * orthogonal Walsh transform to each 32-channel group before KV packing. */
 static inline float had(float x) {
   for (unsigned j = 1; j < 32; j *= 2) {
-    float y = sh(x, I ^ j);
+    float y = xor4(x, j);
     x = I & j ? y - x : x + y;
   }
   return x * .176776695296637f;
@@ -371,7 +409,7 @@ K qkv(F q, F k, F v, F qw, F kw, F qr, B kv, B G *cold, unsigned hot, F freq, U 
     }
   }
 }
-K indexq(F q, F k, F qw, F kw, F freq, F raw, G half *pool, U position, unsigned warm) {
+K indexq(F q, F k, F qw, F kw, F freq, F raw, G half * G * pool, U position, unsigned warm) {
   unsigned pos = *position;
   unsigned p = pos + Y;
   if (W >= 5 || (warm && W < 4))
@@ -397,7 +435,7 @@ K indexq(F q, F k, F qw, F kw, F freq, F raw, G half *pool, U position, unsigned
   rope(a, W == 4 ? p - 3 : p, freq);
   for (int j = 0; j < 4; j++)
     if (W == 4)
-      pool[p / 4 * 128 + j * 32 + I] = a[j];
+      pool[p / 16384][(p / 4 % 4096) * 128 + j * 32 + I] = a[j];
     else
       q[Y * 512 + 128 * W + j * 32 + I] = a[j];
 }
@@ -409,15 +447,15 @@ K tailkey(F k, F raw, U position, unsigned T) {
   for (unsigned t = T > 4 ? T - 4 : 0; t < T; t++)
     raw[((pos + t) % 4) * 128 + j] = k[t * 128 + j];
 }
-K scores(F q, G half *pool, U out, unsigned stride, U position) {
-  unsigned pos = *position;
+K scores(F q, G half * G * pool, U out, unsigned stride, U position, unsigned offset) {
+  unsigned pos = *position + offset;
   if (W >= (pos + Y + 1) / 4 || pos + Y < 2048)
     return;
   float s = 0;
   for (int h = 0; h < 4; h++) {
     float a = 0;
     for (int j = I; j < 128; j += 32)
-      a += q[Y * 512 + h * 128 + j] * (float)pool[W * 128 + j];
+      a += q[Y * 512 + h * 128 + j] * (float)pool[W / 4096][(W % 4096) * 128 + j];
     s += __builtin_fmaxf(sum(a), 0);
   }
   union {
@@ -428,8 +466,8 @@ K scores(F q, G half *pool, U out, unsigned stride, U position) {
     out[Y * stride + W] = v.u;
 }
 /* Radix selection on nonnegative scores. Break equal scores by position. */
-K select512(U scores, U ids, unsigned stride, U position) {
-  unsigned pos = *position;
+K select512(U scores, U ids, unsigned stride, U position, unsigned offset) {
+  unsigned pos = *position + offset;
   unsigned n = (pos + Y + 1) / 4;
   if (n <= 512)
     return;
@@ -537,13 +575,15 @@ K stage_kv(B G *cold, B stage, U map, U list, U position, unsigned T, unsigned h
   if (L < 144)
     ((G u4 *)(stage + X * 2304))[L] = ((G u4 *)(cold[p / 4096] + (p % 4096) * 576))[L];
 }
-K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U position) {
-  unsigned pos = *position;
+/* Four query heads share one unpack of each selected key and value. */
+K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U position, unsigned offset) {
+  unsigned pos = *position + offset;
   unsigned n = pos + Y + 1, full = n / 4, nn = full > 512 ? 2048 + n % 4 : n;
-  unsigned h = Z, part = W;
-  float a[8] = {0}, u[8], m = -1e30f, s = 0;
-  for (int j = 0; j < 8; j++)
-    u[j] = q[Y * 4096 + h * 256 + j * 32 + I];
+  unsigned h = 4 * Z, part = W;
+  float a[4][8] = {0}, u[4][8], m[4] = {-1e30f, -1e30f, -1e30f, -1e30f}, s[4] = {0};
+  for (unsigned g = 0; g < 4; g++)
+    for (unsigned j = 0; j < 8; j++)
+      u[g][j] = q[Y * 4096 + (h + g) * 256 + j * 32 + I];
   for (unsigned i = part; i < nn; i += 32) {
     unsigned p = full <= 512 ? i : (i < 2048 ? 4 * ids[Y * 512 + i / 4] + i % 4 : full * 4 + i - 2048);
     B k;
@@ -554,31 +594,44 @@ K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U pos
       k = slot >= 2 ? stage + (slot - 2) * 2304 + (p % 4) * 576 : cold[(p - hot) / 4096] + ((p - hot) % 4096) * 576;
     }
     k += (h / 8) * 144;
-    float dot = 0;
-    for (int j = 0; j < 8; j++)
-      dot += get4(k + 18 * j) * u[j];
-    dot = sum(dot) * .0625f;
-    float top = __builtin_fmaxf(m, dot), old = ex(m - top), v = ex(dot - top);
-    for (int j = 0; j < 8; j++)
-      a[j] = a[j] * old + v * get4(k + 288 + 18 * j);
-    s = s * old + v;
-    m = top;
+    float key[8], val[8];
+    for (unsigned j = 0; j < 8; j++) {
+      key[j] = get4(k + 18 * j);
+      val[j] = get4(k + 288 + 18 * j);
+    }
+#pragma unroll
+    for (unsigned g = 0; g < 4; g++) {
+      float dot = 0;
+      for (int j = 0; j < 8; j++)
+        dot += key[j] * u[g][j];
+      dot = sum(dot) * .0625f;
+      float top = __builtin_fmaxf(m[g], dot), old = ex(m[g] - top), v = ex(dot - top);
+      for (int j = 0; j < 8; j++)
+        a[g][j] = a[g][j] * old + v * val[j];
+      s[g] = s[g] * old + v;
+      m[g] = top;
+    }
   }
-  tmp += ((Y * 16 + h) * 32 + part) * 258;
-  for (int j = 0; j < 8; j++)
-    tmp[j * 32 + I] = a[j];
-  if (!I) {
-    tmp[256] = m;
-    tmp[257] = s;
+#pragma unroll
+  for (unsigned g = 0; g < 4; g++) {
+    F dst = tmp + ((Y * 16 + h + g) * 32 + part) * 258;
+    for (int j = 0; j < 8; j++)
+      dst[j * 32 + I] = a[g][j];
+    if (!I) {
+      dst[256] = m[g];
+      dst[257] = s[g];
+    }
   }
 }
 K finishatt(F tmp, F q, F y) {
   unsigned h = W / 8, j = W % 8;
   tmp += (Y * 16 + h) * 32 * 258;
   float m = mx(tmp[I * 258 + 256]), s = 0, v = 0;
+  float factor = ex(tmp[I * 258 + 256] - m), part = tmp[I * 258 + 257];
+#pragma unroll 8
   for (int p = 0; p < 32; p++) {
-    float a = ex(tmp[p * 258 + 256] - m);
-    s += a * tmp[p * 258 + 257];
+    float a = sh(factor, p);
+    s += a * sh(part, p);
     v += a * tmp[p * 258 + j * 32 + I];
   }
   y[Y * 4096 + h * 256 + j * 32 + I] = had(v / s) * sig(q[Y * 8192 + h * 512 + 256 + j * 32 + I]);
@@ -588,6 +641,9 @@ K finishatt(F tmp, F q, F y) {
  * row and one token. Its eight accumulators span half the output rows. */
 typedef half h8 __attribute__((ext_vector_type(8)));
 typedef float f8 __attribute__((ext_vector_type(8)));
+/* Q8 scales are binary16 and signed bytes are exactly representable
+ * in binary16. A packed half multiply rounds once, as in the original
+ * float product followed by conversion to the WMMA operand. */
 static inline h8 load8(B p, unsigned type, unsigned j) {
   h8 a;
   if (type == 12 || type == 13) {
@@ -599,12 +655,32 @@ static inline h8 load8(B p, unsigned type, unsigned j) {
     float d = hf(p) * sc, b = hf(p + 2) * mn;
     B q = p + (type == 12 ? 16 : 48) + 32 * (g / 2) + l;
 #pragma unroll
-    for (unsigned k = 0; k < 8; k++) {
-      unsigned v = (q[k] >> (4 * (g & 1))) & 15;
+    for (unsigned u = 0; u < 2; u++) {
+      unsigned v = (*(U)(q + 4 * u) >> (4 * (g & 1))) & 0x0f0f0f0f;
       if (type == 13)
-        v |= ((p[16 + l + k] >> g) & 1) << 4;
-      a[k] = d * v - b;
+        v |= ((*(U)(p + 16 + l + 4 * u) >> g) & 0x01010101) << 4;
+#pragma unroll
+      for (unsigned k = 0; k < 4; k++)
+        a[4 * u + k] = d * ((v >> (8 * k)) & 31) - b;
     }
+  } else if (type == 14) {
+    p += 210 * (j / 256);
+    unsigned i = j % 256, h = i / 128, g = i / 32 % 4, l = i % 32;
+    float d = hf(p + 208) * ((G signed char *)p)[192 + i / 16];
+#pragma unroll
+    for (unsigned u = 0; u < 2; u++) {
+      unsigned lo = ie_rq_a32(p, 64 * h + 32 * (g % 2) + l + 4 * u);
+      unsigned hi = ie_rq_a32(p, 128 + 32 * h + l + 4 * u);
+      unsigned v = ((lo >> (4 * (g / 2))) & 0x0f0f0f0f) | (((hi >> (2 * g)) & 0x03030303) << 4);
+#pragma unroll
+      for (unsigned k = 0; k < 4; k++)
+        a[4 * u + k] = d * ((int)((v >> (8 * k)) & 63) - 32);
+    }
+  } else if (type == 8) {
+    p += 34 * (j / 32);
+    float d = hf(p);
+    typedef signed char c8 __attribute__((ext_vector_type(8), aligned(2)));
+    a = __builtin_convertvector(*(G c8 *)(p + 2 + j % 32), h8) * (half)d;
   } else {
 #pragma unroll
     for (unsigned k = 0; k < 8; k++)
@@ -703,7 +779,7 @@ K clearwork(U list) {
     *list = 0;
 }
 K groupwork(U ids, U list, unsigned T) {
-  static LDS unsigned count, slots[256], offset;
+  static LDS unsigned count, slots[1024], offset;
   if (!L)
     count = 0;
   SYNC();
@@ -714,12 +790,12 @@ K groupwork(U ids, U list, unsigned T) {
   if (!L)
     offset = __atomic_fetch_add(list, (count + 15) / 16, 0);
   SYNC();
-  if (L < count) {
-    U rec = list + 1 + 18 * (offset + L / 16);
-    rec[2 + L % 16] = slots[L];
-    if (!(L % 16)) {
+  for (unsigned slot = L; slot < count; slot += 256) {
+    U rec = list + 1 + 18 * (offset + slot / 16);
+    rec[2 + slot % 16] = slots[slot];
+    if (!(slot % 16)) {
       rec[0] = X;
-      rec[1] = count - L < 16 ? count - L : 16;
+      rec[1] = count - slot < 16 ? count - slot : 16;
     }
   }
 }
@@ -739,7 +815,7 @@ static inline float iqscale(B p, unsigned t, unsigned s, unsigned *w, float *d1,
       a = g;
       b = g >> 32;
     } else {
-      unsigned i = p[2 + 8 * s + 2 * l], j = p[3 + 8 * s + 2 * l];
+      unsigned pair = ie_rq_a16(p, 2 + 8 * s + 2 * l), i = pair & 255, j = pair >> 8;
       a = t == 18 ? lut[i] : lut[i | (((high >> (2 * l)) & 1) << 8)];
       b = t == 18 ? lut[j] : lut[j | (((high >> (2 * l + 1)) & 1) << 8)];
     }
@@ -807,7 +883,7 @@ K shift4(F previous, F target, F shifted, F embed, F compact) {
   unsigned j = X * 256 + L;
   shifted[Y * 8192 + j] = (Y ? target + (Y - 1) * 8192 : previous)[j];
   if (j < 2048)
-    compact[Y * 2048 + j] = embed[Y * 8192 + j];
+    compact[Y * 2048 + j] = embed[Y * 2048 + j];
 }
 K concat4(F e, F h, F dst) {
   unsigned j = X * 256 + L;
@@ -820,12 +896,13 @@ K concat4(F e, F h, F dst) {
       return;                                                                                                          \
     p += (unsigned long long)W * bytes;                                                                                \
     float a = 0, b = 0;                                                                                                \
-    for (unsigned j = I * 8; j < n; j += 256) {                                                                        \
+    _Pragma("unroll 2") for (unsigned j = I * 8; j < n; j += 256) {                                                    \
       h8 v = load8(p, type, j);                                                                                        \
+      f8 x0 = *(G f8 *)(x + j), x1 = *(G f8 *)(x + n + j);                                                             \
       _Pragma("unroll") for (unsigned k = 0; k < 8; k++) {                                                             \
         float w = type == 0 ? ((F)p)[j + k] : (float)v[k];                                                             \
-        a += w * x[j + k];                                                                                             \
-        b += w * x[n + j + k];                                                                                         \
+        a += w * x0[k];                                                                                                \
+        b += w * x1[k];                                                                                                \
       }                                                                                                                \
     }                                                                                                                  \
     a = sum(a);                                                                                                        \
@@ -852,14 +929,14 @@ static inline unsigned better(F x, unsigned a, unsigned b) {
     return b;
   return v > u || (v == u && b < a) ? b : a;
 }
-K winners(F logits, U scratch, U out, unsigned final) {
+K winners(F logits, U scratch, U out, unsigned final, U map, unsigned n) {
   static LDS unsigned idx[256];
   F x = logits + Y * 248320;
   U tmp = scratch + Y * 256;
   unsigned i = L + 256 * X;
-  unsigned a = final ? tmp[L] : i;
+  unsigned a = final ? tmp[L] : (i < n ? i : 0);
   if (!final)
-    for (i += 65536; i < 248320; i += 65536)
+    for (i += 65536; i < n; i += 65536)
       a = better(x, a, i);
   idx[L] = a;
   SYNC();
@@ -870,7 +947,7 @@ K winners(F logits, U scratch, U out, unsigned final) {
   }
   if (!L) {
     if (final)
-      out[Y] = __builtin_isfinite(x[idx[0]]) ? idx[0] : ~0u;
+      out[Y] = __builtin_isfinite(x[idx[0]]) ? (map ? map[idx[0]] : idx[0]) : ~0u;
     else
       tmp[X] = idx[0];
   }
@@ -911,3 +988,90 @@ NARROW(narrow12, 12)
 NARROW(narrow13, 13)
 NARROW(narrow14, 14)
 NARROW(narrow30, 30)
+
+#undef K
+#define K __attribute__((amdgpu_kernel, visibility("protected"))) void
+#define IQDOT(name, sub, bs)                                                                                           \
+  K name(B p, B q, F y, U route, unsigned n, unsigned m, unsigned bytes, unsigned mode) {                              \
+    unsigned row = W, slot = 8 * Y + Z;                                                                                \
+    p += ((unsigned long long)route[slot] * m + row) * bytes;                                                          \
+    q += (mode == 2 ? slot : Y) * (n + n / 4);                                                                         \
+    float a = 0;                                                                                                       \
+    for (unsigned j = I; j < n / 32; j += 32)                                                                          \
+      a += sub(p, j / 8 * bs, q, n / 32, j);                                                                           \
+    a = sum(a);                                                                                                        \
+    if (!I)                                                                                                            \
+      y[slot * m + row] = a;                                                                                           \
+  }
+K iq18(B p, B q, F y, U route, unsigned n, unsigned m, unsigned bytes, unsigned mode) {
+  static LDS ie_rq_u64 lut[256];
+  ((__attribute__((address_space(3))) unsigned *)lut)[L] = ie_rq_iq3xxs_grid[L];
+  if (L < 128)
+    lut[L + 128] = ie_rq_ksigns64[L];
+  SYNC();
+  unsigned slot = 8 * Y + Z;
+  p += ((unsigned long long)route[slot] * m + W) * bytes;
+  q += (mode == 2 ? slot : Y) * (n + n / 4);
+  float a = 0;
+  for (unsigned j = I; j < n / 32; j += 32)
+    a += ie_rq_sub_iq3xxs_lds(p, j / 8 * 98, q, n / 32, j, lut);
+  a = sum(a);
+  if (!I)
+    y[slot * m + W] = a;
+}
+IQDOT(iq21, ie_rq_sub_iq3s, 110)
+IQDOT(iq22, ie_rq_sub_iq2s, 82)
+
+/* The target samples over all rows. Only the draft may use this list.
+ * Include the low token IDs, the special-token tail and the two most
+ * likely rows of every remaining sixteen under the previous target.
+ * Rebuild it from the current distribution, without language tables. */
+/* 24576 core + 512 tail + 2 * 13952 dynamic = 52992 draft rows. */
+K shortlist(F logits, U map) {
+  unsigned i = X * 256 + L;
+  if (i < 24576) {
+    map[i] = i;
+    return;
+  }
+  if (i < 25088) {
+    map[i] = 248320 - 512 + i - 24576;
+    return;
+  }
+  unsigned first = 24576 + 16 * (i - 25088);
+  if (first >= 248320 - 512)
+    return;
+  unsigned a = first, b = first + 1;
+  if (logits[b] > logits[a]) {
+    a++;
+    b--;
+  }
+  for (unsigned j = first + 2; j < first + 16; j++) {
+    if (logits[j] > logits[a]) {
+      b = a;
+      a = j;
+    } else if (logits[j] > logits[b])
+      b = j;
+  }
+  map[25088 + 2 * (i - 25088)] = a;
+  map[25089 + 2 * (i - 25088)] = b;
+}
+K draft_head(B p, F x, F y, U map, unsigned bytes) {
+  unsigned row = W;
+  if (row >= 52992)
+    return;
+  p += (unsigned long long)map[row] * bytes;
+  float a = 0;
+  for (unsigned j = 8 * I; j < 2048; j += 256) {
+    h8 w = load8(p, 13, j);
+#pragma unroll
+    for (unsigned k = 0; k < 8; k++)
+      a += (float)w[k] * x[j + k];
+  }
+  a = sum(a);
+  if (!I)
+    y[row] = a;
+}
+K expand4(F source, F dest) {
+  unsigned j = X * 256 + L;
+  dest[Y * 8192 + j] = source[Y * 2048 + j % 2048];
+}

@@ -44,14 +44,20 @@ for i in range(pages):
 kv,stage,mapping,items=buf(hot*576),buf(8192*2304),buf(stride*4),buf(8193*4)
 pos,ids,scores,tmp,q=buf(4),buf(2048),buf(stride*4),buf(16*32*258*4),buf(4096*4)
 query,pool=buf(512*4),buf(stride*256)
+table=buf(16*8)
+put(table,(P*16)(*(pool.value+i*4096*256 for i in range(16))))
 put(query,c.c_float(1))
-calls=[kernel('scores',(stride//8,1,1),query,pool,scores,I(stride),pos),
-       kernel('select512',(1,1,1),scores,ids,I(stride),pos),
+base=buf(4)
+offset=I(0)
+calls=[kernel('scores',(stride//8,1,1),query,table,scores,I(stride),base,offset),
+       kernel('select512',(1,1,1),scores,ids,I(stride),base,offset),
        kernel('reset_stage',(256,1,1),mapping,items,I(stride),pos,I(1),I(hot)),
        kernel('mark_stage',(1,1,1),ids,mapping,items,pos,I(hot)),
        kernel('stage_kv',(513,1,1),cold,stage,mapping,items,pos,I(1),I(hot)),
-       kernel('attend',(4,1,16),q,kv,cold,I(hot),stage,mapping,ids,tmp,pos)]
+       kernel('attend',(4,1,4),q,kv,cold,I(hot),stage,mapping,ids,tmp,base,offset)]
 for n in [131071,131072,262143,262144]:
+    offset.value=128 if n%4==0 else 0
+    put(base,I(n-1-offset.value))
     put(pos,I(n-1))
     full=n//4
     # Include the final complete group and spread the other reads over the tail.
@@ -84,3 +90,43 @@ for n in [131071,131072,262143,262144]:
         times.append((time.perf_counter()-t)*50)
     print('Median ms per layer, scores + selection + staging + attention only',round(statistics.median(times),3))
 hip('HostFree',host)
+
+# Exercise the worst-case work list. All 1024 tokens choose the same
+# eight experts. Every slot must appear exactly once under the right ID.
+routes = buf(8192 * 4)
+put(routes, (I * 8192)(*(i % 8 for i in range(8192))))
+work = buf((1 + 18 * 512) * 4)
+kernel('groupwork', (256, 1, 1), routes, work, I(1024))()
+hip('DeviceSynchronize')
+records = read(work, I * (1 + 18 * 512))
+assert records[0] == 512
+seen = []
+for tile in range(records[0]):
+    start_record = 1 + 18 * tile
+    expert, count = records[start_record:start_record + 2]
+    assert count == 16
+    for slot in records[start_record + 2:start_record + 2 + count]:
+        assert slot % 8 == expert
+        seen.append(slot)
+assert sorted(seen) == list(range(8192))
+print('PASS 1024-token routing with concentrated experts')
+
+# Exercise the draft-only shortlist, including both ends of the dynamic
+# range, special tokens and the last lane of the reduced vocabulary.
+logits = buf(248320 * 4)
+put(logits, (c.c_float * 248320)(*range(248320)))
+short = buf(52992 * 4)
+kernel('shortlist', (153, 1, 1), logits, short)()
+hip('DeviceSynchronize')
+mapping = list(read(short, I * 52992))
+expected = list(range(24576)) + list(range(247808, 248320))
+for first in range(24576, 247808, 16):
+    expected.extend([first + 15, first + 14])
+assert mapping == expected
+scratch, winner = buf(1024), buf(4)
+for final in (0, 1):
+    kernel('winners', (1 if final else 256, 1, 1), logits, scratch,
+           winner, I(final), short, I(52992))()
+hip('DeviceSynchronize')
+assert read(winner, I).value == mapping[-1]
+print('PASS draft vocabulary mapping and target ID recovery')
