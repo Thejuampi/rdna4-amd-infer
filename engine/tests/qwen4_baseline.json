@@ -1,0 +1,395 @@
+{
+  "nodraft": [
+    {
+      "prompt": 1124,
+      "cached": 0,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 1781.3,
+      "output_tps": 103.9,
+      "prompt_ms": 631,
+      "output_ms": 616,
+      "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 0,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2128.8,
+      "output_tps": 122.6,
+      "prompt_ms": 528,
+      "output_ms": 522,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2247.5,
+      "output_tps": 124.2,
+      "prompt_ms": 493,
+      "output_ms": 515,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2242.9,
+      "output_tps": 124.3,
+      "prompt_ms": 494,
+      "output_ms": 515,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2247.5,
+      "output_tps": 125.1,
+      "prompt_ms": 493,
+      "output_ms": 512,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2242.9,
+      "output_tps": 123.9,
+      "prompt_ms": 494,
+      "output_ms": 517,
+      "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2229.4,
+      "output_tps": 121.9,
+      "prompt_ms": 497,
+      "output_ms": 525,
+      "sha256": "84bad7245fa0f062d1ea22dae6070316c1693f07d1e62ad632b448bec7a03d28",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    }
+  ],
+  "nodraft-mixed": [
+    {
+      "prompt": 48,
+      "cached": 16,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 288.3,
+      "output_tps": 103.0,
+      "prompt_ms": 111,
+      "output_ms": 1087,
+      "sha256": "97ff347c30565159b16bd5e644692c70b21b228398012d1205fc2248c4445108",
+      "sample": "# Índices en bases de datos\n\n## ¿Qué es un índice?\n\nUn índice es una **estructur"
+    },
+    {
+      "prompt": 41,
+      "cached": 16,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 247.5,
+      "output_tps": 104.4,
+      "prompt_ms": 101,
+      "output_ms": 1073,
+      "sha256": "962a7a8a659b6b7ff083446e87948ddb44017db9730f161790bdc8ae5d72afca",
+      "sample": "# LRU Cache Implementation in Python\n\n## Core Concept\n\nAn LRU (Least Recently Us"
+    },
+    {
+      "prompt": 45,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 285.7,
+      "output_tps": 103.7,
+      "prompt_ms": 98,
+      "output_ms": 1080,
+      "sha256": "f38ed729c5cb6ca0f88915da266fac3ad2f385926aa7a812137c7623ce02ea74",
+      "sample": "# La luz que no apagaba\n\nEl faro de Cabo Polonio llevaba cuarenta años sin encen"
+    },
+    {
+      "prompt": 50,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 569.0,
+      "output_tps": 117.3,
+      "prompt_ms": 58,
+      "output_ms": 955,
+      "sha256": "5ec28b4a28e11f522477fbec705349f2937b7e8b9278b93c09a520dc70defdb9",
+      "sample": "# Índices en bases de datos\n\n## ¿Qué es un índice?\n\nUn índice es una **estructur"
+    },
+    {
+      "prompt": 43,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 342.1,
+      "output_tps": 115.5,
+      "prompt_ms": 76,
+      "output_ms": 970,
+      "sha256": "5233712a456d4d4c057290ac7c80c3b5b4632c16545bf606fdf3a5c5c3cd22e2",
+      "sample": "# LRU Cache Implementation in Python\n\n## Core Concept\n\nAn LRU (Least Recently Us"
+    },
+    {
+      "prompt": 47,
+      "cached": 19,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 430.8,
+      "output_tps": 105.9,
+      "prompt_ms": 65,
+      "output_ms": 1058,
+      "sha256": "9a23d3ebe572643667077f84948e9c84e9dd6b463a0194a18f7899180ca42dff",
+      "sample": "# La luz que no existía\n\nEl faro de Cabo Polonio lleva décadas apagado. Nadie lo"
+    }
+  ],
+  "final4": [
+    {
+      "prompt": 1124,
+      "cached": 0,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 1781.3,
+      "output_tps": 131.7,
+      "prompt_ms": 631,
+      "output_ms": 486,
+      "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 0,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2089.2,
+      "output_tps": 164.8,
+      "prompt_ms": 538,
+      "output_ms": 388,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2185.4,
+      "output_tps": 170.1,
+      "prompt_ms": 507,
+      "output_ms": 376,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2181.1,
+      "output_tps": 169.9,
+      "prompt_ms": 508,
+      "output_ms": 377,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2185.4,
+      "output_tps": 169.1,
+      "prompt_ms": 507,
+      "output_ms": 379,
+      "sha256": "84eaa04461c40fd9ea8433e9c10c5a99cf32117572c2076cc61e46668e3aac6b",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2176.8,
+      "output_tps": 167.0,
+      "prompt_ms": 509,
+      "output_ms": 383,
+      "sha256": "7bd4158b4e319ad9d48f2bc70382a524793c21cb1e3aaf163b24dfb973f1ce88",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = []\n    pattern ="
+    },
+    {
+      "prompt": 1124,
+      "cached": 16,
+      "output": 64,
+      "temperature": 0,
+      "input_tps": 2181.1,
+      "output_tps": 166.7,
+      "prompt_ms": 508,
+      "output_ms": 384,
+      "sha256": "84bad7245fa0f062d1ea22dae6070316c1693f07d1e62ad632b448bec7a03d28",
+      "sample": "```python\nimport re\n\ndef parse_inventory(text):\n    inventory = {}\n    pattern ="
+    }
+  ],
+  "final4-mixed": [
+    {
+      "prompt": 48,
+      "cached": 16,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 275.9,
+      "output_tps": 121.6,
+      "prompt_ms": 116,
+      "output_ms": 921,
+      "sha256": "97ff347c30565159b16bd5e644692c70b21b228398012d1205fc2248c4445108",
+      "sample": "# Índices en bases de datos\n\n## ¿Qué es un índice?\n\nUn índice es una **estructur"
+    },
+    {
+      "prompt": 41,
+      "cached": 16,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 231.5,
+      "output_tps": 126.4,
+      "prompt_ms": 108,
+      "output_ms": 886,
+      "sha256": "962a7a8a659b6b7ff083446e87948ddb44017db9730f161790bdc8ae5d72afca",
+      "sample": "# LRU Cache Implementation in Python\n\n## Core Concept\n\nAn LRU (Least Recently Us"
+    },
+    {
+      "prompt": 45,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0,
+      "input_tps": 271.8,
+      "output_tps": 105.6,
+      "prompt_ms": 103,
+      "output_ms": 1061,
+      "sha256": "f38ed729c5cb6ca0f88915da266fac3ad2f385926aa7a812137c7623ce02ea74",
+      "sample": "# La luz que no apagaba\n\nEl faro de Cabo Polonio llevaba cuarenta años sin encen"
+    },
+    {
+      "prompt": 50,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 541.0,
+      "output_tps": 145.0,
+      "prompt_ms": 61,
+      "output_ms": 773,
+      "sha256": "315fbda036b02e7784fbc0056cddd787e43557dac1bf05223af6c3851528a92b",
+      "sample": "# Índices en bases de datos\n\n## ¿Qué es un índice?\n\nUn índice es una **estructur"
+    },
+    {
+      "prompt": 43,
+      "cached": 17,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 317.1,
+      "output_tps": 143.3,
+      "prompt_ms": 82,
+      "output_ms": 782,
+      "sha256": "55cdca49452c337e248e762382b932f425f5064033b6e69a43e9d635d25cbbe3",
+      "sample": "# LRU Cache Implementation in Python\n\n## Understanding LRU Cache\n\nAn LRU (Least "
+    },
+    {
+      "prompt": 47,
+      "cached": 19,
+      "output": 112,
+      "temperature": 0.7,
+      "input_tps": 400.0,
+      "output_tps": 103.0,
+      "prompt_ms": 70,
+      "output_ms": 1088,
+      "sha256": "d4d09a36cb961b8fbc61f11606bf925bf5c59cd88c55d9287495c7c89f16a1e7",
+      "sample": "# La marea de Adela\n\nEl faro de Cabo Polonio lleva años apagado, pero Adela sube"
+    }
+  ],
+  "retrieval": [
+    {
+      "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+      "usage": {
+        "prompt_tokens": 3496,
+        "completion_tokens": 24,
+        "total_tokens": 3520,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "response_token/s": 139.6,
+        "prompt_token/s": 1835,
+        "prompt_ms": 1905,
+        "response_ms": 172
+      }
+    },
+    {
+      "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+      "usage": {
+        "prompt_tokens": 3496,
+        "completion_tokens": 24,
+        "total_tokens": 3520,
+        "prompt_tokens_details": {
+          "cached_tokens": 3495
+        },
+        "response_token/s": 157.5,
+        "prompt_token/s": 56,
+        "prompt_ms": 18,
+        "response_ms": 152
+      }
+    },
+    {
+      "answer": "COBALT-7194\nAMBER-4826\nJADE-2508",
+      "usage": {
+        "prompt_tokens": 3496,
+        "completion_tokens": 24,
+        "total_tokens": 3520,
+        "prompt_tokens_details": {
+          "cached_tokens": 2048
+        },
+        "response_token/s": 158.4,
+        "prompt_token/s": 1713,
+        "prompt_ms": 845,
+        "response_ms": 152
+      }
+    },
+    {
+      "answer": "COBALT-7194\nAMBER-4826\nJADE-2503",
+      "usage": {
+        "prompt_tokens": 8376,
+        "completion_tokens": 24,
+        "total_tokens": 8400,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "response_token/s": 154.0,
+        "prompt_token/s": 1875,
+        "prompt_ms": 4466,
+        "response_ms": 156
+      }
+    }
+  ],
+  "synthetic_single_layer_ms": {
+    "131072": 0.318,
+    "262144": 0.426
+  },
+  "context": 262144,
+  "gpu": "RX 9070 XT gfx1201",
+  "model": "Qwen4-35B-A3B UD-IQ2_M",
+  "installed_sha256": {
+    "ie-serve.exe": "166d6bf84a1aef0fe3472c1597fb4161c128abe37074b8c3caf348ba8d68af40",
+    "qwen4.hsaco": "5e5e9c63d24eba2bf995fe4990edd740b53ae8309431ae984650df8f37f87322"
+  }
+}

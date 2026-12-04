@@ -504,7 +504,11 @@ uint32_t prefill_at(backend *b, const graph *g, uint32_t vocab, const uint32_t *
     T = next_chunk_len(n - p0, chunk);
     const int is_last = p0 + T >= n;
     b->all_logits = lg && p0 + T > pa->first; /* the model head for every row only where positions are scored */
+    b->next_tokens = toks + p0 + T;
+    b->next_count = next_chunk_len(n - p0 - T, chunk);
     b->run(b, 0, toks + p0, T, pos0 + p0, 1, (is_last || b->all_logits) ? a : NULL, NULL);
+    b->next_tokens = NULL;
+    b->next_count = 0;
     b->accept(b, T - 1);
     if (is_last) last = a[T - 1];
     if (g->df_feat >= 0 || g->ds_feat >= 0) b->run(b, 2, toks + p0, T, pos0 + p0, 0, NULL, NULL); /* DFlash/DSpark context */
@@ -2813,6 +2817,7 @@ static uint32_t prefill_range(backend *b, const graph *g, const uint32_t *toks, 
 /* IE_CACHE_CKPT: the most checkpoints (2 .. GEN_CK_MAX, default 16). Models with sliding window layers keep 2 in VRAM,
  * or up to 8 (IE_CACHE_CKPT) in host RAM for Inkling-2 when IE_SNAP_HOST != 0 (0 extra VRAM, compact SWA). */
 static uint32_t ck_limit(const gen_ctx *c) {
+  if (c->m->arch == ARCH_QWEN4) return 4;
   const char *ce = getenv("IE_CACHE_CKPT");
   const int v = ce ? atoi(ce) : 16; /* read each time: the tests change it */
   for (uint32_t i = 0; i < c->m->n_kvl; i++)

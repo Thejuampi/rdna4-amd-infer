@@ -323,11 +323,19 @@ static int render_call(chat_prompt *p, const jval *tc, const char *lead, char *e
   return 1;
 }
 
-int chat_render_vis(const jval *msgs, const jval *tools, int think, const char *effort, int allow_images, chat_prompt *p, char *err, size_t errn) {
+static void q4control(chat_prompt *p, const char *s) {
+  size_t off = p->text.n;
+  sb_puts(&p->text, s);
+  seg_push(p, SEG_Q4_CONTROL, off, strlen(s));
+}
+static int render_qwen(int q4, const jval *msgs, const jval *tools, int think, const char *effort, int allow_images,
+                       chat_prompt *p, char *err, size_t errn) {
   memset(p, 0, sizeof *p);
   if (!msgs || msgs->t != J_ARR || !msgs->kid) { snprintf(err, errn, "\"messages\" must be a non-empty array"); return 0; }
   if (tools && (tools->t != J_ARR || !tools->kid)) tools = NULL;
   const char *ri = think ? effort_text(effort) : "";
+  if (q4)
+    ri = "";
   size_t n_msg = 0;
   for (const jval *m = msgs->kid; m; m = m->next) n_msg++;
   const jval **ms = calloc(n_msg, sizeof *ms);
@@ -343,7 +351,10 @@ int chat_render_vis(const jval *msgs, const jval *tools, int think, const char *
       snprintf(err, errn, "a message's role must be system, user, assistant or tool");
       goto done;
     }
-    if (!strcmp(r, "system") && i) { snprintf(err, errn, "a system message must be the first message"); goto done; }
+    if (!q4 && !strcmp(r, "system") && i) {
+      snprintf(err, errn, "a system message must be the first message");
+      goto done;
+    }
     const int msg_img_ok = allow_images && strcmp(r, "system") != 0 && strcmp(r, "assistant") != 0;
     if (!content_of_vis(json_get(m, "content"), &cs[i], msg_img_ok ? &mis[i] : NULL)) {
       snprintf(err, errn, "%s", allow_images ? "unsupported multimodal content (images are allowed in user/tool messages only)"
@@ -388,9 +399,22 @@ int chat_render_vis(const jval *msgs, const jval *tools, int think, const char *
   if (!user_query) { snprintf(err, errn, "no user message"); goto done; }
 
   /* the system message */
-  const int sys = !strcmp(rs[0], "system");
+  const int sys = !q4 && !strcmp(rs[0], "system");
+  if (q4) {
+    START(p);
+    TS(p, "system\nReasoning effort is set to ");
+    TS(p, !think ? "off" : !strcmp(effort, "low") ? "low" : !strcmp(effort, "xhigh") ? "xhigh" : "high");
+    TS(p, ".");
+    if (!tools) {
+      END(p);
+      TS(p, "\n");
+    }
+  }
   if (tools) {
-    START(p), TS(p, "system\n");
+    if (q4)
+      TS(p, "\n\n");
+    else
+      START(p), TS(p, "system\n");
     if (ri[0]) TS(p, ri), TS(p, "\n\n");
     TS(p, TOOLS_HEAD);
     for (const jval *t = tools->kid; t; t = t->next) {
@@ -413,7 +437,16 @@ int chat_render_vis(const jval *msgs, const jval *tools, int think, const char *
   for (i = 0; i < n_msg; i++) {
     const char *r = rs[i], *c = cs[i].p ? cs[i].p : "";
     size_t n = cn[i];
-    if (!strcmp(r, "user")) {
+    if (q4 && (!strcmp(r, "system") || !strcmp(r, "tool"))) {
+      START(p);
+      TS(p, r);
+      TS(p, "\n");
+      T(p, c, n);
+      if (!strcmp(r, "tool"))
+        TS(p, "\n");
+      END(p);
+      TS(p, "\n");
+    } else if (!strcmp(r, "user")) {
       START(p), TS(p, "user\n"), emit_with_imgs(p, c, n, &mis[i]), END(p), TS(p, "\n");
     } else if (!strcmp(r, "assistant")) {
       /* reasoning: reasoning_content, or (Open WebUI) the text before </think> */
@@ -430,7 +463,15 @@ int chat_render_vis(const jval *msgs, const jval *tools, int think, const char *
         py_trim(&c, &n);
       } else if (rc && rc->t == J_STR) rt = rc->str, rn = rc->slen;
       py_trim(&rt, &rn);
-      START(p), TS(p, "assistant\n<think>\n"), T(p, rt, rn), TS(p, "\n</think>\n\n"), T(p, c, n);
+      if (q4) {
+        START(p);
+        TS(p, "assistant\n");
+        q4control(p, "<think>");
+        T(p, rt, rn);
+        q4control(p, "</think>");
+        T(p, c, n);
+      } else
+        START(p), TS(p, "assistant\n<think>\n"), T(p, rt, rn), TS(p, "\n</think>\n\n"), T(p, c, n);
       const jval *tcs = json_get(ms[i], "tool_calls");
       if (tcs && tcs->t == J_ARR)
         for (const jval *tc = tcs->kid; tc; tc = tc->next)
@@ -442,7 +483,14 @@ int chat_render_vis(const jval *msgs, const jval *tools, int think, const char *
       if (i + 1 == n_msg || strcmp(rs[i + 1], "tool")) END(p), TS(p, "\n");
     }
   }
-  START(p), TS(p, think ? "assistant\n<think>\n" : "assistant\n<think>\n\n</think>\n\n");
+  if (q4) {
+    START(p);
+    TS(p, "assistant\n");
+    q4control(p, "<think>");
+    if (!think)
+      q4control(p, "</think>");
+  } else
+    START(p), TS(p, think ? "assistant\n<think>\n" : "assistant\n<think>\n\n</think>\n\n");
   ok = 1;
 done:
   for (i = 0; i < n_msg; i++) sb_free(&cs[i]), free(mis[i].v);
@@ -451,6 +499,13 @@ done:
   return ok;
 }
 
+int chat_render_q4(const jval *m, const jval *t, int think, const char *effort, chat_prompt *p, char *err, size_t n) {
+  return render_qwen(1, m, t, think, effort, 0, p, err, n);
+}
+int chat_render_vis(const jval *m, const jval *t, int think, const char *effort, int images, chat_prompt *p, char *err,
+                    size_t n) {
+  return render_qwen(0, m, t, think, effort, images, p, err, n);
+}
 int chat_render(const jval *msgs, const jval *tools, int think, const char *effort, chat_prompt *p, char *err, size_t errn) {
   return chat_render_vis(msgs, tools, think, effort, 0, p, err, errn);
 }

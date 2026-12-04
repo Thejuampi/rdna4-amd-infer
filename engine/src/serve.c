@@ -1203,7 +1203,20 @@ static void *engine_main(void *arg) {
     gguf_open(&adapter, O.lora);
     model_load_lora(&M, &G, &adapter);
     gguf_close(&adapter);
-  } else model_load(&M, &G);
+  } else if (!model_qwen4_text(&M, &G))
+    model_load(&M, &G);
+  const int q4 = M.arch == ARCH_QWEN4;
+  const unsigned q4_draft = q4 && O.draft == 1;
+  if (q4) {
+    if (!gpu || O.mtp || O.dflash || O.dspark || O.mmproj || (O.draft != DRAFT_AUTO && O.draft > 1))
+      ie_die("Qwen4 requires GPU text mode and supports --draft 0 or 1 with the embedded head");
+    /* Native Qwen4 verifies internally and exposes only target logits to gen.c. */
+    O.draft = 0;
+    if (!EFFORT_SET)
+      O.effort = "high";
+    if (!O.chunk)
+      O.chunk = 64;
+  }
   if (O.draft == DRAFT_AUTO) { /* no --draft: drafts if there is a head */
     O.draft = gpu && (O.mtp || gguf_has_mtp(&G) || O.dflash || O.dspark) ? MTP_DRAFT_DEFAULT : 0u;
     if (!O.draft && gpu) fprintf(stderr, "ie-serve: no MTP head in %s (--mtp FILE): no speculative decoding\n", O.path);
@@ -1311,15 +1324,22 @@ static void *engine_main(void *arg) {
   fprintf(stderr, "ie-serve: default sampling: thinking temp %g, top_p %g, top_k %u; no thinking temp %g, top_p %g, top_k %u\n",
           SAMPLING[1].temp, SAMPLING[1].top_p, SAMPLING[1].top_k, SAMPLING[0].temp, SAMPLING[0].top_p, SAMPLING[0].top_k);
 
-  const uint32_t chunk = gpu ? (O.chunk = gpu_chunk_clamp(O.chunk, &M, O.ctx)) : 1u;
+  const uint32_t chunk = q4 ? O.chunk : gpu ? (O.chunk = gpu_chunk_clamp(O.chunk, &M, O.ctx)) : 1u;
   uint32_t gT = O.draft ? spec_verify_max() : 1u;
   if (O.draft + 1u > gT) gT = O.draft + 1u;
   if (chunk > gT) gT = chunk;
-  graph_build(&GR, &M, O.ctx, gT, O.draft > 0);
-  graph_cap_logits(&GR); /* 16 rows of logits, not one per prompt chunk token */
-  if (gpu) graph_cap_exp_gu(&GR, &M);
-  plan_arena(&GR, 1);
-  B = gpu ? gpu_open(&M, &GR, O.hsaco) : cpu_open(&M, &GR);
+  if (q4) {
+    if (O.ctx > M.ctx_train)
+      ie_die("Qwen4 context exceeds the model limit");
+    B = qwen4_open(&G, &GR, O.ctx, chunk, O.hsaco, q4_draft);
+  } else {
+    graph_build(&GR, &M, O.ctx, gT, O.draft > 0);
+    graph_cap_logits(&GR); /* 16 rows of logits, not one per prompt chunk token */
+    if (gpu)
+      graph_cap_exp_gu(&GR, &M);
+    plan_arena(&GR, 1);
+    B = gpu ? gpu_open(&M, &GR, O.hsaco) : cpu_open(&M, &GR);
+  }
   gen_init(&GC, B, &M, &GR);
   if (O.mmproj) {
     if (INKLING2) {
@@ -1357,7 +1377,7 @@ static void *engine_main(void *arg) {
     sb_free(&sig);
   }
   fprintf(stderr, "model \"%s\": vocab %u, pre-tokenizer %s, context %u, drafts %u%s, stop tokens", MODEL_ID,
-          M.vocab_unpadded ? M.vocab_unpadded : M.vocab, tok_pre(TK), O.ctx, O.draft, M.df ? " (+ DFlash)" : "");
+          M.vocab_unpadded ? M.vocab_unpadded : M.vocab, tok_pre(TK), O.ctx, q4 ? q4_draft : O.draft, M.df ? " (+ DFlash)" : "");
   for (int i = 0; i < 8; i++)
     if (STOP_IDS[i] >= 0) fprintf(stderr, " %lld", (long long)STOP_IDS[i]);
   fprintf(stderr, "%s\n", FLINT ? " (flint chat template)" : INKLING2 ? " (inkling2 chat template)" : "");
@@ -1693,6 +1713,8 @@ static void prompt_tokens(const chat_prompt *p, tok_ids *out, gen_params *gp, in
       if (rn >= 5 && !strncmp(role, "user\n", 5)) gp->last_user = out->n;
       first = 0;
       tok_ids_push(out, (uint32_t)IM_START);
+    } else if (s->kind == SEG_Q4_CONTROL) {
+      tok_encode_seg(TK, p->text.p + s->off, s->n, 1, out);
     } else if (s->kind == SEG_IM_END) {
       if (in_sys) {
         gp->sys_end = out->n, in_sys = 0;
@@ -1789,6 +1811,8 @@ static void handle_chat(int fd, const request *r) {
   if (!ef || ef->t == J_NULL) ef = json_get(kw, "reasoning_effort");
   if (ef && ef->t == J_STR) effort = ef->str;
   const char *ink_eff_str = NULL;
+  if (M.arch == ARCH_QWEN4 && !strcmp(effort, "off"))
+    think = 0;
   int ink_think = think;
   if (INKLING2) {
     if (ef && ef->t == J_STR) ink_think = !str_is_zero_effort(ef->str, ef->slen);
@@ -1826,10 +1850,13 @@ static void handle_chat(int fd, const request *r) {
    * when thinking is on (e.g. coding agents like omp), keep the thinking temperature and DRY loop penalty */
   if (tools && !(INKLING2 ? ink_think : think) && !FLINT && !req_temp && O.tool_temp >= 0.0f) j->gp.temp = O.tool_temp;
   chat_prompt cp;
-  if (FLINT      ? !chat_render_flint(json_get(root, "messages"), tools, &cp, err, sizeof err)
-      : MIMO     ? !chat_render_mimo(json_get(root, "messages"), tools, think, &cp, err, sizeof err)
-      : INKLING2 ? !chat_render_inkling2(json_get(root, "messages"), tools, ef, ink_eff_str, VIS != NULL, &cp, err, sizeof err)
-                 : !chat_render_vis(json_get(root, "messages"), tools, think, effort, VIS != NULL, &cp, err, sizeof err)) {
+  if (FLINT  ? !chat_render_flint(json_get(root, "messages"), tools, &cp, err, sizeof err)
+      : MIMO ? !chat_render_mimo(json_get(root, "messages"), tools, think, &cp, err, sizeof err)
+      : INKLING2
+          ? !chat_render_inkling2(json_get(root, "messages"), tools, ef, ink_eff_str, VIS != NULL, &cp, err, sizeof err)
+      : M.arch == ARCH_QWEN4
+          ? !chat_render_q4(json_get(root, "messages"), tools, think, effort, &cp, err, sizeof err)
+          : !chat_render_vis(json_get(root, "messages"), tools, think, effort, VIS != NULL, &cp, err, sizeof err)) {
     http_error(fd, 400, "invalid_request_error", "%s", err);
     goto bad;
   }

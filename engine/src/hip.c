@@ -15519,3 +15519,5 @@ void gpu_vis_mem_info(size_t *free_b, size_t *total_b) {
 int gpu_vis_dxgi_info(uint64_t *usage_out, uint64_t *budget_out) {
   return dxgi_local_mem(budget_out, usage_out);
 }
+
+#include "qwen4.inc"

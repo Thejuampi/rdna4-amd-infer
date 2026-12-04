@@ -10,7 +10,7 @@
 
 /* The rendered prompt: the whole text, and its parts. A part is plain text
  * (tokenized without control tokens), a control token, or an image slot. */
-enum { SEG_TEXT = 0, SEG_IM_START = 1, SEG_IM_END = 2, SEG_IMG = 3 };
+enum { SEG_TEXT = 0, SEG_IM_START = 1, SEG_IM_END = 2, SEG_IMG = 3, SEG_Q4_CONTROL = 4 };
 typedef struct {
   int kind;
   size_t off, n; /* SEG_TEXT: text.p[off .. off + n); SEG_IMG: off = index into imgs[] */
@@ -44,6 +44,7 @@ int chat_tool_calls_flint(const char *s, size_t n, const jval *tools, const char
  * enable_thinking; effort: reasoning_effort (xhigh, medium, low). 0 and a
  * message in err if the request is not valid. */
 int chat_render(const jval *messages, const jval *tools, int think, const char *effort, chat_prompt *p, char *err, size_t errn);
+int chat_render_q4(const jval *, const jval *, int, const char *, chat_prompt *, char *, size_t);
 int chat_render_vis(const jval *messages, const jval *tools, int think, const char *effort, int allow_images, chat_prompt *p, char *err, size_t errn);
 /* MiMo v2.6 (its own template on qwen35; ie-serve picks it from the
  * model's tokenizer.chat_template). think 0: "<think></think>" after the

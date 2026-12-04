@@ -8,7 +8,15 @@
 
 #include "gguf.h"
 
-enum { ARCH_LLAMA = 0, ARCH_QWEN2 = 1, ARCH_QWEN35 = 2, ARCH_FLINT = 3, ARCH_RICURSIVE = 4, ARCH_INKLING2 = 5 };
+enum {
+  ARCH_LLAMA = 0,
+  ARCH_QWEN2 = 1,
+  ARCH_QWEN35 = 2,
+  ARCH_FLINT = 3,
+  ARCH_RICURSIVE = 4,
+  ARCH_INKLING2 = 5,
+  ARCH_QWEN4 = 6
+};
 enum { ROPE_NORM = 0, ROPE_NEOX = 1 }; /* NORM: pairs (2i, 2i+1); NEOX: (i, i + hd/2) */
 
 /* A weight matrix: rows x cols, y = W x. */
@@ -314,6 +322,7 @@ uint32_t *ie_load_vocab_shortlist(const char *manifest, uint32_t vocab, uint32_t
  * never holds all the weights at once. */
 extern void (*ie_mat_sink)(mat *w);
 void model_load(model *m, gguf_file *g);
+int model_qwen4_text(model *m, gguf_file *g);
 void model_load_lora(model *m, gguf_file *g, const gguf_file *adapter);
 void model_free(model *m);
 /* Repack GGUF Q4_0 bytes (w->rows, w->cols, w->nb set) into w->qw, w->qs. */

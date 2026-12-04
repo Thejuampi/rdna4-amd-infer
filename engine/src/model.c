@@ -1505,6 +1505,73 @@ void model_load(model *m, gguf_file *g) {
   model_load_lora(m, g, NULL);
 }
 
+static void model_tokens(model *m, gguf_file *g) {
+  /* tokenizer */
+  char *tm = gguf_get_str(g, "tokenizer.ggml.model");
+  m->tok_gpt2 = tm && strcmp(tm, "gpt2") == 0;
+  free(tm);
+  const gguf_kv *tk = gguf_find(g, "tokenizer.ggml.tokens");
+  if (tk && tk->type == GGUF_ARR && tk->arr_type == GGUF_STR) {
+    m->n_tokens = (uint32_t)tk->arr_n;
+    m->tokens = calloc(m->n_tokens ? m->n_tokens : 1, sizeof(char *));
+    for (uint32_t i = 0; i < m->n_tokens; i++) {
+      gguf_str s = tk->arr_str[i];
+      m->tokens[i] = malloc(s.n + 1);
+      memcpy(m->tokens[i], s.p, s.n);
+      m->tokens[i][s.n] = 0;
+    }
+  }
+}
+
+/* This graph has a dedicated HIP implementation in ie-serve. Other
+ * frontends must not treat its metadata as a generic graph plan. */
+int model_qwen4_text(model *m, gguf_file *g) {
+  char *arch = gguf_get_str(g, "general.architecture");
+  if (!arch || strcmp(arch, "qwen4exp")) {
+    free(arch);
+    return 0;
+  }
+  static const struct {
+    const char *key;
+    uint32_t value;
+  } shape[] = {{"block_count", 41},
+               {"nextn_predict_layers", 1},
+               {"embedding_length", 2048},
+               {"expert_count", 256},
+               {"expert_used_count", 8},
+               {"expert_feed_forward_length", 512},
+               {"attention.head_count", 16},
+               {"attention.head_count_kv", 2},
+               {"attention.key_length", 256},
+               {"attention.indexer.top_k", 2048},
+               {"attention.indexer.head_count", 4},
+               {"attention.indexer.key_length", 128},
+               {"hyper_connection.count", 4},
+               {"hyper_connection.low_rank", 256},
+               {"rope.dimension_count", 64},
+               {"full_attention_interval", 4},
+               {"ple.ngram_size", 3},
+               {"ple.heads_per_ngram", 8},
+               {"ple.eos_token_id", 248044}};
+  for (unsigned i = 0; i < sizeof(shape) / sizeof(shape[0]); i++)
+    if (need_u32(g, arch, shape[i].key) != shape[i].value)
+      ie_die("Qwen4-35B-A3B requires %s=%u", shape[i].key, shape[i].value);
+  memset(m, 0, sizeof *m);
+  m->arch = ARCH_QWEN4;
+  m->n_layer = 40;
+  m->n_rec = 30;
+  m->n_kvl = 10;
+  m->dim = 2048;
+  m->vocab = 248320;
+  m->ctx_train = need_u32(g, arch, "context_length");
+  model_tokens(m, g);
+  if (!m->n_tokens || m->n_tokens > m->vocab)
+    ie_die("Invalid Qwen4 vocabulary");
+  m->vocab_unpadded = m->n_tokens;
+  free(arch);
+  return 1;
+}
+
 void model_load_lora(model *m, gguf_file *g, const gguf_file *adapter) {
   memset(m, 0, sizeof *m);
   char *arch = gguf_get_str(g, "general.architecture");
@@ -1863,21 +1930,7 @@ void model_load_lora(model *m, gguf_file *g, const gguf_file *adapter) {
     fprintf(stderr, "LoRA: loaded %llu projection pairs, alpha %g\n", (unsigned long long)(lora.matched / 2), lora.alpha);
   }
 
-  /* tokenizer */
-  char *tm = gguf_get_str(g, "tokenizer.ggml.model");
-  m->tok_gpt2 = tm && strcmp(tm, "gpt2") == 0;
-  free(tm);
-  const gguf_kv *tk = gguf_find(g, "tokenizer.ggml.tokens");
-  if (tk && tk->type == GGUF_ARR && tk->arr_type == GGUF_STR) {
-    m->n_tokens = (uint32_t)tk->arr_n;
-    m->tokens = calloc(m->n_tokens ? m->n_tokens : 1, sizeof(char *));
-    for (uint32_t i = 0; i < m->n_tokens; i++) {
-      gguf_str s = tk->arr_str[i];
-      m->tokens[i] = malloc(s.n + 1);
-      memcpy(m->tokens[i], s.p, s.n);
-      m->tokens[i][s.n] = 0;
-    }
-  }
+  model_tokens(m, g);
   free(arch);
 }
 
