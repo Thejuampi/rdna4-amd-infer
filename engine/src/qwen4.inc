@@ -1,4 +1,6 @@
+#include <errno.h>
 #include <pthread.h>
+#include <semaphore.h>
 /* Qwen4-35B-A3B text execution for ie-serve. Included in hip.c to share
  * the engine's HIP loader, accounting, GGUF reader and generation API. */
 typedef struct {
@@ -14,8 +16,17 @@ typedef struct {
   q4mat router, sg, eg, eu, ed, g, u, d;
   void *undo, *state, *hist, *cold, *kv, *pool;
 } q4layer;
+struct q4job;
+typedef struct {
+  pthread_t thread;
+  sem_t request, done;
+  struct q4job *job;
+  int started;
+} q4worker;
+
 typedef struct {
   backend base;
+  q4worker row_worker;
   hipModule_t mod;
   gguf_file ple;
   const gguf_tensor *table, *embed;
@@ -258,7 +269,7 @@ static void q4embed(q4gpu *b, unsigned id, float *x) {
       x[j * 32 + i] = d * nl[p[2 + i % 16] >> (i / 16 * 4) & 15];
   }
 }
-typedef struct {
+typedef struct q4job {
   q4gpu *b;
   const unsigned *ids, *prev;
   float *dst;
@@ -291,6 +302,48 @@ static void *q4rows(void *arg) {
   }
   return NULL;
 }
+static void q4wait(sem_t *sem) {
+  while (sem_wait(sem) != 0)
+    if (errno != EINTR)
+      ie_die("Qwen4 Engram worker wait failed");
+}
+
+static void *q4worker_loop(void *arg) {
+  q4worker *w = arg;
+  for (;;) {
+    q4wait(&w->request);
+    if (!w->job)
+      return NULL;
+    q4rows(w->job);
+    sem_post(&w->done);
+  }
+}
+
+static void q4worker_open(q4worker *w) {
+  if (sem_init(&w->request, 0, 0) == 0) {
+    if (sem_init(&w->done, 0, 0) == 0) {
+      if (pthread_create(&w->thread, NULL, q4worker_loop, w) == 0) {
+        w->started = 1;
+        return;
+      }
+      sem_destroy(&w->done);
+    }
+    sem_destroy(&w->request);
+  }
+  fprintf(stderr, "Qwen4 Engram worker unavailable, using serial verification input\n");
+}
+
+static void q4worker_close(q4worker *w) {
+  if (w->started) {
+    w->job = NULL;
+    sem_post(&w->request);
+    pthread_join(w->thread, NULL);
+    sem_destroy(&w->done);
+    sem_destroy(&w->request);
+    w->started = 0;
+  }
+}
+
 static void q4prepare(q4gpu *b, const unsigned *ids, unsigned T, float *dst) {
 
   /* A boundary resets both hash inputs after that token. Keep per-token
@@ -301,6 +354,17 @@ static void q4prepare(q4gpu *b, const unsigned *ids, unsigned T, float *dst) {
     history[2 * t + 1] = c;
     a = ids[t] == 248044 ? 248044 : c;
     c = ids[t];
+  }
+  if (b->verify && T == 2 && b->row_worker.started) {
+    q4job first = {b, ids, history, dst, T, 0, 2};
+    q4job second = {b, ids, history, dst, T, 1, 2};
+    /* The request publishes the job. Completion keeps its stack storage alive
+     * until the worker has finished writing the independent second row. */
+    b->row_worker.job = &second;
+    sem_post(&b->row_worker.request);
+    q4rows(&first);
+    q4wait(&b->row_worker.done);
+    return;
   }
   unsigned workers = T >= 32 ? 8 : 1;
   pthread_t threads[8];
@@ -354,6 +418,7 @@ enum {
   QFN_pleg,
   QFN_conv,
   QFN_delta,
+  QFN_delta23,
   QFN_dgate,
   QFN_router,
   QFN_sw,
@@ -362,14 +427,21 @@ enum {
   QFN_indexq,
   QFN_tailkey,
   QFN_scores,
+  QFN_scores_batch,
   QFN_select512,
   QFN_attend,
+  QFN_attend_stable,
   QFN_finishatt,
+  QFN_qkv_prefill,
+  QFN_wide14,
+  QFN_wide8,
+  QFN_wide12,
   QFN_dense0,
   QFN_dense8,
   QFN_dense12,
   QFN_dense13,
   QFN_dense14,
+  QFN_hc_up_mix28,
   QFN_dense30,
   QFN_dot0,
   QFN_dot8,
@@ -383,6 +455,8 @@ enum {
   QFN_group18,
   QFN_group21,
   QFN_group22,
+  QFN_act18,
+  QFN_gateup22,
   QFN_shift4,
   QFN_concat4,
   QFN_pair0,
@@ -410,9 +484,10 @@ enum {
   QFN_narrow12,
   QFN_narrow13,
   QFN_narrow14,
-  QFN_narrow30
+  QFN_narrow30,
+  QFN_shared_swiglu_q5
 };
-_Static_assert(QFN_narrow30 < 80, "Qwen4 kernel table capacity");
+_Static_assert(QFN_shared_swiglu_q5 < 80, "Qwen4 kernel table capacity");
 #define QCALL(name, nx, ny, nz, ...)                                                                                   \
   do {                                                                                                                 \
     hipFunction_t *fp = &b->fn[QFN_##name];                                                                            \
@@ -423,11 +498,26 @@ _Static_assert(QFN_narrow30 < 80, "Qwen4 kernel table capacity");
         *fp, nx, ny, nz,                                                                                               \
         (QFN_##name >= QFN_dense0 && QFN_##name <= QFN_dense30                                                         \
              ? 128                                                                                                     \
-             : (QFN_##name >= QFN_group18 && QFN_##name <= QFN_group22 ? 128                                           \
+             : (QFN_##name >= QFN_group18 && QFN_##name <= QFN_gateup22 ? 128                                           \
                                                                        : (QFN_##name >= QFN_narrow0 ? 32 : 256))),     \
         1, 1, 0, b->stream, args_, NULL));                                                                             \
   } while (0)
 static void q4mm(q4gpu *b, q4mat w, float *x, float *y, unsigned T, unsigned mode) {
+  /* Long output projections share the 128 x 128 tile with recurrent QKV. */
+  if (!mode && T >= 1008 && w.n == 4096 && w.m == 2048) {
+    if (w.t == 14 && w.bytes == 3360) {
+      QCALL(wide14, 16, (T + 127) / 128, 1, &w.p, &x, &y, &T);
+      return;
+    }
+    if (w.t == 8 && w.bytes == 4352) {
+      QCALL(wide8, 16, (T + 127) / 128, 1, &w.p, &x, &y, &T);
+      return;
+    }
+    if (w.t == 12 && w.bytes == 2304 && T >= 4032) {
+      QCALL(wide12, 16, (T + 127) / 128, 1, &w.p, &x, &y, &T);
+      return;
+    }
+  }
   if (!mode && T == 2) {
 #define PAIR(t)                                                                                                        \
   case t:                                                                                                              \
@@ -540,8 +630,13 @@ static void q4mix(q4gpu *b, q4hc hc, unsigned T, unsigned last) {
   q4norm(b, b->x, hc.norm, b->norm, T);
   MM(hc.down, b->norm, b->a);
   QCALL(low, 1, T, 1, &b->a, &b->low, &b->inj, &last);
-  MM(hc.up, b->low, b->up);
-  QCALL(mix, 8, T, 1, &b->norm, &b->up, &b->in);
+  if (!last && !b->verify && (T == 1008 || T == 1024) && hc.up.t == 14 &&
+      hc.up.n == 256 && hc.up.m == 8192 && hc.up.bytes == 210) {
+    QCALL(hc_up_mix28, 128, (T + 63) / 64, 1, &hc.up.p, &b->low, &b->norm, &b->in, &T);
+  } else {
+    MM(hc.up, b->low, b->up);
+    QCALL(mix, 8, T, 1, &b->norm, &b->up, &b->in);
+  }
 }
 static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, int replay, unsigned warm) {
   unsigned one = 1, zero = 0;
@@ -559,15 +654,26 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
         QCALL(conv_tail, 32, 10, 1, &b->d, &b->phist, &T, &b->position, &one);
     }
     q4mix(b, v->att, T, 0);
-    if (!warm)
-      MM(v->q, b->in, b->a);
+    if (!warm) {
+      /* Wide tiles reuse the Q4_K weights across a near-full prefill chunk. */
+      if (l < 40 && l % 4 != 3 && T >= 1008 && v->q.t == 12 && v->q.n == 2048 &&
+          v->q.m == 12288 && v->q.bytes == 1152) {
+        QCALL(qkv_prefill, 96, (T + 127) / 128, 1, &v->q.p, &b->in, &b->a, &T);
+      } else {
+        MM(v->q, b->in, b->a);
+      }
+    }
     if (l < 40 && l % 4 != 3) {
       MM(v->ba, b->in, b->c);
       QCALL(conv, 32, T >= 16 ? T : 1, 1, &b->a, &v->hist, &v->conv.p, &b->d, &b->x, &T, &b->position, &zero);
       if (T >= 16)
         QCALL(conv_tail, 32, 4, 1, &b->a, &v->hist, &T, &b->position, &zero);
       QCALL(prepare_delta, 4, T, 1, &b->d, &b->c, &v->a.p, &v->bias.p, &b->f);
-      QCALL(delta, 128, 1, 1, &b->d, &b->c, &b->f, &v->state, &b->e, &T, &v->undo, &b->verify);
+      /* Pipeline successive timesteps on full prefill chunks. */
+      if (T >= 1008 && !b->verify)
+        QCALL(delta23, 128, 1, 1, &b->d, &b->c, &b->f, &v->state, &b->e, &T, &v->undo, &b->verify);
+      else
+        QCALL(delta, 128, 1, 1, &b->d, &b->c, &b->f, &v->state, &b->e, &T, &v->undo, &b->verify);
       QCALL(dgate, 4, T, 1, &b->e, &v->norm.p, &b->a);
     } else {
       MM(v->k, b->in, b->c);
@@ -587,8 +693,14 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
           unsigned count = T - offset < 128 ? T - offset : 128;
           float *query = b->c + 512 * offset;
           unsigned *ids = (unsigned *)b->sel + 512 * offset;
-          QCALL(scores, ((replay ? b->stride : (pos + offset + count) / 4) + 7) / 8, count, 1, &query, &v->pool,
-                &b->scores, &b->stride, &b->position, &offset);
+          if (count >= 4) {
+            unsigned keys = (pos + offset + count) / 4;
+            QCALL(scores_batch, (keys + 31) / 32, (count + 3) / 4, 1, &query, &v->pool, &b->scores, &b->stride,
+                  &b->position, &offset, &count);
+          } else {
+            QCALL(scores, ((replay ? b->stride : (pos + offset + count) / 4) + 7) / 8, count, 1, &query, &v->pool,
+                  &b->scores, &b->stride, &b->position, &offset);
+          }
           QCALL(select512, 1, count, 1, &b->scores, &ids, &b->stride, &b->position, &offset);
         }
       }
@@ -602,8 +714,13 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
         unsigned count = T - offset < 128 ? T - offset : 128;
         float *query = b->f + 4096 * offset, *gate = b->a + 8192 * offset, *dest = b->e + 4096 * offset;
         unsigned *ids = (unsigned *)b->sel + 512 * offset;
-        QCALL(attend, 4, count, 4, &query, &v->kv, &v->cold, &b->hot, &b->stage, &b->map, &ids, &b->tmp, &b->position,
-              &offset);
+        if (count == 128) {
+          QCALL(attend_stable, 4, count, 4, &query, &v->kv, &v->cold, &b->hot, &b->stage, &b->map, &ids, &b->tmp, &b->position,
+                &offset);
+        } else {
+          QCALL(attend, 4, count, 4, &query, &v->kv, &v->cold, &b->hot, &b->stage, &b->map, &ids, &b->tmp, &b->position,
+                &offset);
+        }
         QCALL(finishatt, 16, count, 1, &b->tmp, &gate, &dest);
       }
     }
@@ -612,17 +729,38 @@ static void q4blocks(q4gpu *b, int first, int limit, unsigned pos, unsigned T, i
     q4mix(b, v->ff, T, 0);
     MM(v->router, b->in, b->a);
     QCALL(router, 1, T, 1, &b->a, &b->in, &v->sg.p, &b->ids, &b->g, &b->h);
-    MM(v->g, b->in, b->c);
-    MM(v->u, b->in, b->d);
-    QCALL(sw, 2, T, 1, &b->c, &b->d);
+    /* Long shared Q5_K projections use the same input tile and FP32 SwiGLU. */
+    if (l < 40 && T >= 1008 && v->g.t == 13 && v->u.t == 13 &&
+        v->g.n == 2048 && v->g.m == 512 && v->u.n == 2048 && v->u.m == 512 &&
+        v->g.bytes == 1408 && v->u.bytes == 1408) {
+      QCALL(shared_swiglu_q5, 32, (T + 15) / 16, 1, &v->g.p, &v->u.p, &b->in, &b->c, &T);
+    } else {
+      MM(v->g, b->in, b->c);
+      MM(v->u, b->in, b->d);
+      QCALL(sw, 2, T, 1, &b->c, &b->d);
+    }
     MM(v->d, b->c, b->e);
     if (T >= 32) {
       QCALL(clearwork, 1, 1, 1, &b->worklist);
       QCALL(groupwork, 256, 1, 1, &b->ids, &b->worklist, &T);
     }
-    q4mm(b, v->eg, b->in, b->c, T, 1);
-    q4mm(b, v->eu, b->in, b->d, T, (v->eg.t == 18 || v->eg.t == 21 || v->eg.t == 22) ? 3 : 1);
-    QCALL(sw, 2, T * 8, 1, &b->c, &b->d);
+    const int paired_projection = T >= 1008 && v->eg.t == v->eu.t && (v->eg.t == 18 || v->eg.t == 22);
+    if (paired_projection) {
+      QCALL(qpack, (v->eg.n + 255) / 256, T, 1, &b->in, &b->quant, &v->eg.n);
+      unsigned tiles = 256 + (T + 1) / 2;
+      if (v->eg.t == 18) {
+        QCALL(act18, (v->eg.m + 63) / 64, tiles, 1, &v->eg.p, &v->eu.p, &b->quant, &b->c, &b->d,
+              &b->worklist, &v->eg.n, &v->eg.m, &v->eg.bytes);
+      } else {
+        QCALL(gateup22, (v->eg.m + 63) / 64, tiles, 1, &v->eg.p, &v->eu.p, &b->quant, &b->c, &b->d,
+              &b->worklist, &v->eg.n, &v->eg.m, &v->eg.bytes);
+      }
+    } else {
+      q4mm(b, v->eg, b->in, b->c, T, 1);
+      q4mm(b, v->eu, b->in, b->d, T, (v->eg.t == 18 || v->eg.t == 21 || v->eg.t == 22) ? 3 : 1);
+    }
+    if (!paired_projection || v->eg.t != 18)
+      QCALL(sw, 2, T * 8, 1, &b->c, &b->d);
     q4mm(b, v->ed, b->c, b->a, T, 2);
     QCALL(combine, 8, T, 1, &b->e, &b->a, &b->h, &b->g);
     QCALL(inject, 32, T, 1, &b->x, &b->e, &b->inj);
@@ -914,6 +1052,7 @@ static void q4snap(backend *base, int save, int slot, int hbuf, uint32_t pos) {
 }
 static void q4close(backend *base) {
   q4gpu *b = (q4gpu *)base;
+  q4worker_close(&b->row_worker);
   for (int i = 0; i < 13; i++)
     if (b->graph_exec[i])
       HIP(H.GraphExecDestroy(b->graph_exec[i]));
@@ -1048,6 +1187,8 @@ backend *qwen4_open(gguf_file *g, graph *gr, unsigned ctx, unsigned T, const cha
     ie_die("Qwen4 host allocation");
   fprintf(stderr, "Qwen4 native gfx1201: %.1f MiB device allocations, context %u, chunk %u, mapped Q8 Engram\n",
           b->bytes / 1048576., ctx, T);
+  if (b->mtp)
+    q4worker_open(&b->row_worker);
   return &b->base;
 }
 #undef MM

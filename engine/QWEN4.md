@@ -2,6 +2,42 @@
 
 This native HIP text path uses ie-serve's GGUF reader, HTTP server, tokenizer, sampling and prefix cache. It targets the qwen4exp 35B layout with IQ4_NL input embeddings and a separate Q8_0 Engram table.
 
+## v28 profile for the RX 9070 XT (16 GiB)
+
+Build with the Windows command below. For a standalone server, run
+`./run-qwen4.ps1 -Model FIRST_SHARD -Engram TABLE -MappedDraftExperts`.
+This preset uses a 1024-token prefill chunk, an 8192-token hot KV cache,
+one MTP draft token and full target verification. The draft expert weights
+reside in mapped host RAM. Long prefill chunks use the fused Q6_K projection
+and hyperconnection mix kernel.
+
+For the Local Models widget, merge the Qwen entry from
+[modelos.example.json](profiles/qwen4-gfx1201-v28/modelos.example.json) into
+the widget's `modelos.json`. Replace the three directory placeholders with
+absolute paths to your build, model and ROCm packages. The two SHA-256 values
+identify the measured binaries. For a local rebuild, compute the hashes of
+your executable and module and use those values. Start Qwen from the widget.
+
+For OpenCode Desktop 2, merge the
+[provider configuration](profiles/qwen4-gfx1201-v28/opencode.jsonc) into the
+active project configuration. Point its key-file reference to the local file
+used by your widget relay. Select **Local / Qwen4-35B-A3B**. The widget runs
+the engine on loopback port 8090 and relays chat on 8091. The profile splits
+262144 context tokens into 229376 input and 32768 output.
+
+| Measurement | v28 with mapped draft experts |
+| --- | ---: |
+| Prefill, 16480 new tokens | 3318.6 tokens/s |
+| Time to first text, same request | 4.968 s |
+| Decode, median of six varied prompts | 147.0 tokens/s (114.5 to 159.1) |
+| Byte-identical responses against the saved control | 15 of 15 |
+| Draft tokens accepted across the 15 requests | 518 of 637 |
+
+The performance run used the UD-IQ2_M GGUF and a Q8_0 Engram on Windows.
+The 256K window is configured capacity. The longest request in this run
+processed 16496 fresh tokens. A separate OpenCode Desktop chat completed
+through the relay with a requested output limit of 32768 tokens.
+
 ## Windows build and launch
 
 Run `./build-qwen4.ps1` in engine with MinGW GCC, Python and ROCm LLVM available. Pass `-Sdk` with the directory containing amdclang.exe and ld.lld.exe when needed. Put the ROCm core and libraries bin directories on PATH. Set IE_QWEN4_ENGRAM to the mapped table file, IE_Q4_GRAPH=1, IE_Q4_DRAFT_SHORTLIST=1, IE_Q4_HOT_KV=8192 and IE_CACHE_EVERY=1024.

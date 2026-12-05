@@ -1,0 +1,47 @@
+{
+  "models": [
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4-35B-A3B",
+      "version": "v28",
+      "maxInputTokens": 229376,
+      "maxOutputTokens": 32768,
+      "engine": "<BUILD_DIR>/ie-serve.exe",
+      "args": [
+        "<MODEL_DIR>/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "--backend",
+        "gpu",
+        "--hsaco",
+        "<BUILD_DIR>/qwen4.hsaco",
+        "--ctx",
+        "262144",
+        "--chunk",
+        "1024",
+        "--name",
+        "qwen4-35b-a3b",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8090",
+        "--draft",
+        "1"
+      ],
+      "env": {
+        "IE_QWEN4_ENGRAM": "<MODEL_DIR>/Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+        "IE_CACHE_EVERY": "1024",
+        "IE_Q4_MTP_HOST": "1",
+        "IE_Q4_GRAPH": "1",
+        "IE_Q4_DRAFT_SHORTLIST": "1",
+        "IE_Q4_HOT_KV": "8192"
+      },
+      "path": [
+        "<ROCM_PACKAGES>/_rocm_sdk_core/bin",
+        "<ROCM_PACKAGES>/_rocm_sdk_libraries/bin"
+      ],
+      "hashes": {
+        "ie-serve.exe": "f1fff32add93a37691bff0e31387bb3897938cdd8d1e3709f7b96e67f03f1e11",
+        "qwen4.hsaco": "dfa666932ffe57fb25e4b1b8bd87e99be9fb56076c41c6b123003d733d127161"
+      }
+    }
+  ]
+}

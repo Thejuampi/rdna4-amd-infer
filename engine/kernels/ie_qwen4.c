@@ -465,6 +465,60 @@ K scores(F q, G half * G * pool, U out, unsigned stride, U position, unsigned of
   if (!I)
     out[Y * stride + W] = v.u;
 }
+/* A wave scores a 4-query by 4-key tile. Query and key operands are reused
+ * within the tile, preserving each scalar FMA and the wave32 reduction tree. */
+K scores_batch(F q, G half * G *pool, U out, unsigned stride, U position, unsigned offset, unsigned count) {
+  unsigned first_q = 4 * Y, first_k = 32 * X + L / 32;
+  unsigned pos = *position + offset, last_q = first_q + 3 < count ? first_q + 3 : count - 1;
+  unsigned keys = (pos + last_q + 1) / 4;
+  if (first_k >= keys || pos + last_q < 2048)
+    return;
+  float key[4][4], scores4[4][4] = {0};
+#pragma unroll
+  for (unsigned k = 0; k < 4; k++) {
+    unsigned group = first_k + 8 * k;
+    if (group >= keys)
+      group = first_k;
+    G half *row = pool[group / 4096] + (group % 4096) * 128 + I;
+#pragma unroll
+    for (unsigned j = 0; j < 4; j++)
+      key[k][j] = (float)row[j * 32];
+  }
+#pragma unroll
+  for (unsigned h = 0; h < 4; h++) {
+#pragma unroll
+    for (unsigned t = 0; t < 4; t++) {
+      unsigned y = first_q + t <= last_q ? first_q + t : last_q;
+      F row = q + y * 512 + h * 128 + I;
+      float query[4];
+#pragma unroll
+      for (unsigned j = 0; j < 4; j++)
+        query[j] = row[j * 32];
+#pragma unroll
+      for (unsigned k = 0; k < 4; k++) {
+        float dot = 0;
+#pragma unroll
+        for (unsigned j = 0; j < 4; j++)
+          dot += query[j] * key[k][j];
+        scores4[t][k] += __builtin_fmaxf(sum(dot), 0);
+      }
+    }
+  }
+  if (!I) {
+#pragma unroll
+    for (unsigned t = 0; t < 4; t++) {
+      unsigned y = first_q + t;
+#pragma unroll
+      for (unsigned k = 0; k < 4; k++) {
+        unsigned g = first_k + 8 * k;
+        if (y < count && pos + y >= 2048 && g < (pos + y + 1) / 4) {
+          union { float f; unsigned u; } v = {scores4[t][k]};
+          out[y * stride + g] = v.u;
+        }
+      }
+    }
+  }
+}
 /* Radix selection on nonnegative scores. Break equal scores by position. */
 K select512(U scores, U ids, unsigned stride, U position, unsigned offset) {
   unsigned pos = *position + offset;
@@ -576,7 +630,13 @@ K stage_kv(B G *cold, B stage, U map, U list, U position, unsigned T, unsigned h
     ((G u4 *)(stage + X * 2304))[L] = ((G u4 *)(cold[p / 4096] + (p % 4096) * 576))[L];
 }
 /* Four query heads share one unpack of each selected key and value. */
-K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U position, unsigned offset) {
+/* The reference rounds weight * value before contracting acc * old + term. */
+static inline float rounded_weighted_value(float weight, float value) {
+  float term = weight * value;
+  __asm__("" : "+v"(term));
+  return term;
+}
+static __attribute__((always_inline)) inline void attend_body(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U position, unsigned offset, unsigned skip_unit) {
   unsigned pos = *position + offset;
   unsigned n = pos + Y + 1, full = n / 4, nn = full > 512 ? 2048 + n % 4 : n;
   unsigned h = 4 * Z, part = W;
@@ -599,6 +659,39 @@ K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U pos
       key[j] = get4(k + 18 * j);
       val[j] = get4(k + 288 + 18 * j);
     }
+    if (skip_unit) {
+      float top[4], weight[4];
+      unsigned stable = 1;
+#pragma unroll
+      for (unsigned g = 0; g < 4; g++) {
+        float dot = 0;
+        for (int j = 0; j < 8; j++)
+          dot += key[j] * u[g][j];
+        dot = sum(dot) * .0625f;
+        top[g] = __builtin_fmaxf(m[g], dot);
+        weight[g] = ex(dot - top[g]);
+        stable &= top[g] == m[g];
+      }
+      /* Take one uniform decision for all four heads in this wave. */
+      if (__builtin_amdgcn_ballot_w32(stable) == 0xffffffffu) {
+#pragma unroll
+        for (unsigned g = 0; g < 4; g++) {
+          for (int j = 0; j < 8; j++)
+            a[g][j] += rounded_weighted_value(weight[g], val[j]);
+          s[g] += weight[g];
+        }
+      } else {
+#pragma unroll
+        for (unsigned g = 0; g < 4; g++) {
+          float old = ex(m[g] - top[g]);
+          for (int j = 0; j < 8; j++)
+            a[g][j] = __builtin_fmaf(a[g][j], old, weight[g] * val[j]);
+          s[g] = __builtin_fmaf(s[g], old, weight[g]);
+        }
+      }
+      for (unsigned g = 0; g < 4; g++)
+        m[g] = top[g];
+    } else {
 #pragma unroll
     for (unsigned g = 0; g < 4; g++) {
       float dot = 0;
@@ -611,6 +704,7 @@ K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U pos
       s[g] = s[g] * old + v;
       m[g] = top;
     }
+    }
   }
 #pragma unroll
   for (unsigned g = 0; g < 4; g++) {
@@ -622,6 +716,12 @@ K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U pos
       dst[257] = s[g];
     }
   }
+}
+K attend(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U position, unsigned offset) {
+  attend_body(q, kv, cold, hot, stage, map, ids, tmp, position, offset, 0);
+}
+K attend_stable(F q, B kv, B G *cold, unsigned hot, B stage, U map, U ids, F tmp, U position, unsigned offset) {
+  attend_body(q, kv, cold, hot, stage, map, ids, tmp, position, offset, 1);
 }
 K finishatt(F tmp, F q, F y) {
   unsigned h = W / 8, j = W % 8;
@@ -878,6 +978,145 @@ GROUP(group18, 18, 98)
 GROUP(group21, 21, 110)
 GROUP(group22, 22, 82)
 
+/* Project the same routed activation tile through both expert matrices.
+ * Each projection retains its own WMMA output and ordered FP32 accumulation. */
+static inline f8 expert_term(B wrow, unsigned type, unsigned bs, unsigned j, unsigned h,
+                             __attribute__((address_space(3))) unsigned *lut, i2v a, i2v b) {
+  unsigned w[8];
+  float d1, d = iqscale(wrow + j / 8 * bs, type, j % 8, w, &d1, h, lut);
+  i2v v = {w[2 * h], w[2 * h + 1]}, u = {w[4 + 2 * h], w[5 + 2 * h]};
+  i8v zero = {0};
+  i8v lo = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(1, a, 1, v, zero, 0);
+  i8v hi = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(1, b, 1, u, type == 22 ? zero : lo, 0);
+  return type == 22 ? __builtin_convertvector(lo, f8) * d + __builtin_convertvector(hi, f8) * d1
+                    : __builtin_convertvector(hi, f8) * d;
+}
+
+static inline void expert_pair(B gate, B up, B quant, F yg, F yu, U list, unsigned n, unsigned m, unsigned bytes,
+                               unsigned type, unsigned bs, unsigned activate, __attribute__((address_space(3))) ie_rq_u64 *table) {
+  unsigned row = 16 * (X * 4 + L / 32) + I % 16, h = I / 16;
+  if (Y >= *list || row >= m)
+    return;
+  __attribute__((address_space(3))) unsigned *lut = (__attribute__((address_space(3))) unsigned *)table;
+  if (type == 18) {
+    lut[L] = ie_rq_iq3xxs_grid[L];
+    lut[L + 128] = ie_rq_iq3xxs_grid[L + 128];
+    table[128 + L] = ie_rq_ksigns64[L];
+    SYNC();
+  }
+  U rec = list + 1 + 18 * Y;
+  unsigned count = rec[1], slot = rec[2 + (I % 16 < count ? I % 16 : 0)];
+  unsigned long long start = ((unsigned long long)rec[0] * m + row) * bytes;
+  B x = quant + (slot / 8) * (n + n / 4);
+  f8 ag = {0}, au = {0};
+#pragma unroll 2
+  for (unsigned j = 0; j < n / 32; j++) {
+    i2v a = *(G i2v *)(x + 32 * j + 8 * h), b = *(G i2v *)(x + 32 * j + 16 + 8 * h);
+    float dx = ((F)(x + n))[j];
+    f8 zg = expert_term(gate + start, type, bs, j, h, lut, a, b);
+    f8 zu = expert_term(up + start, type, bs, j, h, lut, a, b);
+#pragma unroll
+    for (unsigned k = 0; k < 8; k++) {
+      float scale = sh(dx, 8 * h + k);
+      ag[k] += zg[k] * scale;
+      au[k] += zu[k] * scale;
+    }
+  }
+#pragma unroll
+  for (unsigned k = 0; k < 8; k++)
+    if (8 * h + k < count) {
+      unsigned index = rec[2 + 8 * h + k] * m + row;
+      if (activate) {
+        yg[index] = sil(ag[k]) * au[k];
+      } else {
+        yg[index] = ag[k];
+        yu[index] = au[k];
+      }
+    }
+}
+K gateup18(B gate, B up, B q, F yg, F yu, U list, unsigned n, unsigned m, unsigned bytes) {
+  static LDS ie_rq_u64 table[256];
+  expert_pair(gate, up, q, yg, yu, list, n, m, bytes, 18, 98, 0, table);
+}
+K gateup22(B gate, B up, B q, F yg, F yu, U list, unsigned n, unsigned m, unsigned bytes) {
+  expert_pair(gate, up, q, yg, yu, list, n, m, bytes, 22, 82, 0, 0);
+}
+
+typedef struct {
+  unsigned aux, first, second;
+} iq3_metadata;
+
+static inline iq3_metadata iq3_read_metadata(B block, unsigned sub, unsigned h) {
+  unsigned offset = 2 + 8 * sub + 2 * h;
+  iq3_metadata result = {ie_rq_a32(block, 66 + 4 * sub), ie_rq_a16(block, offset),
+                         ie_rq_a16(block, offset + 4)};
+  return result;
+}
+
+static inline f8 iq3_term(iq3_metadata meta, float block_scale, unsigned h,
+                          __attribute__((address_space(3))) unsigned *lut, i2v a, i2v b) {
+  i2v w[2];
+#pragma unroll
+  for (unsigned z = 0; z < 2; ++z) {
+    unsigned l = 2 * z + h, pair = z ? meta.second : meta.first;
+    ie_rq_u64 signs = ((__attribute__((address_space(3))) ie_rq_u64 *)(lut + 256))[(meta.aux >> (7 * l)) & 127];
+    w[z] = (i2v){ie_rq_ssign(lut[pair & 255], (unsigned)signs), ie_rq_ssign(lut[pair >> 8], signs >> 32)};
+  }
+  i8v zero = {0};
+  i8v lo = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(1, a, 1, w[0], zero, 0);
+  i8v hi = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(1, b, 1, w[1], lo, 0);
+  float d = block_scale * (.5f + (meta.aux >> 28)) * .5f;
+  return __builtin_convertvector(hi, f8) * d;
+}
+
+K act18(B gate, B up, B q, F yg, F yu, U list, unsigned n, unsigned m, unsigned bytes) {
+  static LDS ie_rq_u64 table[256];
+  if (n % 256) {
+    expert_pair(gate, up, q, yg, yu, list, n, m, bytes, 18, 98, 1, table);
+    return;
+  }
+  if (Y >= *list) return;
+  __attribute__((address_space(3))) unsigned *lut = (__attribute__((address_space(3))) unsigned *)table;
+  lut[L] = ie_rq_iq3xxs_grid[L];
+  lut[L + 128] = ie_rq_iq3xxs_grid[L + 128];
+  table[128 + L] = ie_rq_ksigns64[L];
+  SYNC();
+  unsigned row = 16 * (X * 4 + L / 32) + I % 16, h = I / 16;
+  if (row >= m) return;
+  U rec = list + 1 + 18 * Y;
+  unsigned count = rec[1], slot = rec[2 + (I % 16 < count ? I % 16 : 0)];
+  unsigned long long start = ((unsigned long long)rec[0] * m + row) * bytes;
+  B x = q + (slot / 8) * (n + n / 4);
+  f8 ag = {0}, au = {0};
+  for (unsigned block = 0; block < n / 256; ++block) {
+    B gblock = gate + start + block * 98;
+    B ublock = up + start + block * 98;
+    float gd = hf(gblock), ud = hf(ublock);
+#pragma unroll 1
+    for (unsigned sub = 0; sub < 8; sub += 2) {
+      iq3_metadata ge = iq3_read_metadata(gblock, sub, h), go = iq3_read_metadata(gblock, sub + 1, h);
+      iq3_metadata ue = iq3_read_metadata(ublock, sub, h), uo = iq3_read_metadata(ublock, sub + 1, h);
+#pragma unroll
+      for (unsigned parity = 0; parity < 2; ++parity) {
+        unsigned j = block * 8 + sub + parity;
+        i2v a = *(G i2v *)(x + 32 * j + 8 * h), b = *(G i2v *)(x + 32 * j + 16 + 8 * h);
+        float dx = ((F)(x + n))[j];
+        f8 zg = iq3_term(parity ? go : ge, gd, h, lut, a, b);
+        f8 zu = iq3_term(parity ? uo : ue, ud, h, lut, a, b);
+#pragma unroll
+        for (unsigned k = 0; k < 8; ++k) {
+          float scale = sh(dx, 8 * h + k);
+          ag[k] += zg[k] * scale;
+          au[k] += zu[k] * scale;
+        }
+      }
+    }
+  }
+#pragma unroll
+  for (unsigned k = 0; k < 8; ++k)
+    if (8 * h + k < count) yg[rec[2 + 8 * h + k] * m + row] = sil(ag[k]) * au[k];
+}
+
 /* Shift final target residuals by one token, including chunk boundaries. */
 K shift4(F previous, F target, F shifted, F embed, F compact) {
   unsigned j = X * 256 + L;
@@ -1074,4 +1313,223 @@ K draft_head(B p, F x, F y, U map, unsigned bytes) {
 K expand4(F source, F dest) {
   unsigned j = X * 256 + L;
   dest[Y * 8192 + j] = source[Y * 2048 + j % 2048];
+}
+
+/* Eight waves share unpacked weights and activations on long prefill projections. */
+static __attribute__((always_inline)) inline void wide_projection(B weights, F x, F y, unsigned tokens,
+                                                          unsigned n, unsigned m, unsigned format, unsigned bytes) {
+  enum { rows = 128, cols = 128, depth = 32, wrs = 4,
+         wts = 2, nt = 32 * wrs * wts, fragments = depth / 8,
+         rloads = rows * fragments / nt, tloads = cols * fragments / nt,
+         nr = rows / (16 * wrs), nc = cols / (16 * wts) };
+  static LDS h8 weight_tile[rows][fragments + 1], input_tile[cols][fragments + 1];
+  unsigned wave = L / 32, lane_row = I % 16, half_wave = I / 16;
+  unsigned mr = (wave % wrs) * (rows / wrs) + lane_row;
+  unsigned tn = (wave / wrs) * (cols / wts) + lane_row;
+  h8 wp[rloads], xp[tloads];
+  f8 acc[nr][nc] = {0};
+#pragma unroll
+  for (unsigned i = 0; i < rloads; i++) {
+    unsigned id = i * nt + L, row = X * rows + id / fragments;
+    wp[i] = load8(weights + (unsigned long long)row * bytes, format, 8 * (id % fragments));
+  }
+#pragma unroll
+  for (unsigned i = 0; i < tloads; i++) {
+    unsigned id = i * nt + L, token = Y * cols + id / fragments;
+    xp[i] = input8(x + (token < tokens ? token : 0) * n + 8 * (id % fragments));
+  }
+  for (unsigned k = 0; k < n; k += depth) {
+    SYNC();
+#pragma unroll
+    for (unsigned i = 0; i < rloads; i++) {
+      unsigned id = i * nt + L;
+      weight_tile[id / fragments][id % fragments] = wp[i];
+    }
+#pragma unroll
+    for (unsigned i = 0; i < tloads; i++) {
+      unsigned id = i * nt + L;
+      input_tile[id / fragments][id % fragments] = xp[i];
+    }
+    SYNC();
+#pragma unroll
+    for (unsigned z = 0; z < depth / 16; z++) {
+      h8 a[nr], b[nc];
+#pragma unroll
+      for (unsigned i = 0; i < nr; i++) a[i] = weight_tile[mr + 16 * i][2 * z + half_wave];
+#pragma unroll
+      for (unsigned i = 0; i < nc; i++) b[i] = input_tile[tn + 16 * i][2 * z + half_wave];
+      if (k + depth < n) {
+#pragma unroll
+        for (unsigned i = z; i < rloads; i += depth / 16) {
+          unsigned id = i * nt + L, row = X * rows + id / fragments;
+          wp[i] = load8(weights + (unsigned long long)row * bytes, format, k + depth + 8 * (id % fragments));
+        }
+#pragma unroll
+        for (unsigned i = z; i < tloads; i += depth / 16) {
+          unsigned id = i * nt + L, token = Y * cols + id / fragments;
+          xp[i] = input8(x + (token < tokens ? token : 0) * n + k + depth + 8 * (id % fragments));
+        }
+      }
+#pragma unroll
+      for (unsigned i = 0; i < nr; i++) {
+#pragma unroll
+        for (unsigned j = 0; j < nc; j++)
+          acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a[i], b[j], acc[i][j]);
+      }
+    }
+  }
+#pragma unroll
+  for (unsigned i = 0; i < nr; i++) {
+#pragma unroll
+    for (unsigned j = 0; j < nc; j++) {
+      unsigned row = X * rows + mr - lane_row + 16 * i + 8 * half_wave;
+      unsigned token = Y * cols + tn + 16 * j;
+      if (token < tokens) {
+#pragma unroll
+        for (unsigned v = 0; v < 8; v++) y[token * m + row + v] = acc[i][j][v];
+      }
+    }
+  }
+}
+K qkv_prefill(B weights, F x, F y, unsigned tokens) {
+  wide_projection(weights, x, y, tokens, 2048, 12288, 12, 1152);
+}
+
+K wide14(B weights, F x, F y, unsigned tokens) {
+  wide_projection(weights, x, y, tokens, 4096, 2048, 14, 3360);
+}
+
+K wide8(B weights, F x, F y, unsigned tokens) {
+  wide_projection(weights, x, y, tokens, 4096, 2048, 8, 4352);
+}
+
+K wide12(B weights, F x, F y, unsigned tokens) {
+  wide_projection(weights, x, y, tokens, 4096, 2048, 12, 2304);
+}
+
+/* Long shared Q5_K expert, 2048 input features and 512 output features. */
+K shared_swiglu_q5(B gate, B up, F input, F output, unsigned tokens) {
+  unsigned row_base = X * 16;
+  unsigned lane_row = row_base + I % 16;
+  unsigned token = Y * 16 + I % 16;
+  unsigned half_lane = I / 16;
+  const unsigned weight_stride = (2048 / 256) * 176;
+  gate += lane_row * weight_stride;
+  up += lane_row * weight_stride;
+  input += (token < tokens ? token : 0) * 2048;
+  f8 gate_acc = {0}, up_acc = {0};
+#pragma unroll 4
+  for (unsigned k = 0; k < 2048; k += 16) {
+    h8 activation = input8(input + k + 8 * half_lane);
+    h8 wg = load8(gate, 13, k + 8 * half_lane);
+    h8 wu = load8(up, 13, k + 8 * half_lane);
+    gate_acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(wg, activation, gate_acc);
+    up_acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(wu, activation, up_acc);
+  }
+  if (token < tokens) {
+#pragma unroll
+    for (unsigned i = 0; i < 8; ++i) {
+      unsigned at = token * 512 + row_base + 8 * half_lane + i;
+      output[at] = sil(gate_acc[i]) * up_acc[i];
+    }
+  }
+}
+
+/* Prefetch the following timestep while keeping the FP32 state and the
+ * reference XOR reduction tree assigned to exactly the same four rows. */
+typedef float v4delta23 __attribute__((ext_vector_type(4)));
+typedef struct {
+  float q[4], k[4], decay, beta, scale;
+  v4delta23 v;
+} input_delta23;
+static inline __attribute__((always_inline)) input_delta23 fetch_delta23(
+    const G float *x, const G float *ba, const G float *scale, unsigned row, unsigned h, unsigned t) {
+  input_delta23 n;
+  const G float *src=x+t*8192+(h%16)*128+I;
+  for(unsigned z=0;z<4;z++){
+    n.q[z]=src[32*z];
+    n.k[z]=src[2048+32*z];
+  }
+  n.v=*(const G v4delta23 *)(x+t*8192+4096+row);
+  n.beta=ba[t*64+h];n.decay=ba[t*64+32+h];n.scale=scale[t*16+h%16];
+  return n;
+}
+K delta23(const G float *restrict x,const G float *restrict ba,const G float *restrict scale,
+          G float *restrict state,G float *restrict out,unsigned T,G float *restrict undo,unsigned verify){
+  if(!T)return;
+  unsigned row=4*W,h=row/128;
+  float st[4][4];
+  for(unsigned u=0;u<4;u++)for(unsigned z=0;z<4;z++)st[u][z]=state[(row+u)*128+I+32*z];
+  input_delta23 cur=fetch_delta23(x,ba,scale,row,h,0);
+#pragma clang loop unroll(disable)
+  for(unsigned t=0;t<T;t++){
+    input_delta23 next;
+    if(t+1<T)next=fetch_delta23(x,ba,scale,row,h,t+1);
+    v4delta23 result;
+#pragma unroll
+    for(unsigned u=0;u<4;u++){
+      float v=0,y=0;
+      for(unsigned z=0;z<4;z++){st[u][z]*=cur.decay;v+=st[u][z]*cur.k[z];}
+      v=(cur.v[u]-sum(v))*cur.beta;
+      for(unsigned z=0;z<4;z++){st[u][z]+=cur.k[z]*v;y+=st[u][z]*cur.q[z];}
+      if(!t && verify)for(unsigned z=0;z<4;z++)undo[(row+u)*128+I+32*z]=st[u][z];
+      result[u]=cur.scale*sum(y);
+    }
+    if(!I)*(G v4delta23 *)(out+t*4096+row)=result;
+    if(t+1<T)cur=next;
+  }
+  for(unsigned u=0;u<4;u++)for(unsigned z=0;z<4;z++)state[(row+u)*128+I+32*z]=st[u][z];
+}
+
+/* Four projection channels share their input. A wave keeps all four
+ * FP32 fragments for the same feature and token, for an ordered mix. */
+K hc_up_mix28(B weights, F low, F normed, F output, unsigned T) {
+  static LDS h8 wa[64][5], xb[64][5];
+  unsigned stripe = L / 4, k = L % 4;
+  unsigned feature = 16 * X + stripe % 16;
+  unsigned row = (stripe / 16) * 2048 + feature;
+  unsigned token0 = 64 * Y + stripe;
+  unsigned wave = L / 32, lane = I % 16, halfwave = I / 16;
+  f8 acc[4] = {0};
+  h8 a[2], b[2];
+#pragma unroll
+  for (unsigned side = 0; side < 2; ++side) {
+    unsigned token = token0 + 32 * side;
+    a[side] = load8(weights + (row + 4096 * side) * 210, 14, 8 * k);
+    b[side] = input8(low + (token < T ? token : 0) * 256 + 8 * k);
+  }
+  for (unsigned j = 0; j < 256; j += 32) {
+    SYNC();
+#pragma unroll
+    for (unsigned side = 0; side < 2; ++side) {
+      wa[stripe + 32 * side][k] = a[side];
+      xb[stripe + 32 * side][k] = b[side];
+    }
+    SYNC();
+#pragma unroll
+    for (unsigned z = 0; z < 2; ++z) {
+      h8 bv = xb[wave * 16 + lane][2 * z + halfwave];
+      if (j + 32 < 256) {
+        unsigned token = token0 + 32 * z;
+        a[z] = load8(weights + (row + 4096 * z) * 210, 14, j + 32 + 8 * k);
+        b[z] = input8(low + (token < T ? token : 0) * 256 + j + 32 + 8 * k);
+      }
+#pragma unroll
+      for (unsigned h = 0; h < 4; ++h) {
+        h8 av = wa[h * 16 + lane][2 * z + halfwave];
+        acc[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(av, bv, acc[h]);
+      }
+    }
+  }
+  unsigned token = 64 * Y + 16 * wave + lane;
+  if (token >= T) return;
+  unsigned outrow = 16 * X + 8 * halfwave;
+#pragma unroll
+  for (unsigned q = 0; q < 8; ++q) {
+    float value = 0.0f;
+#pragma unroll
+    for (unsigned h = 0; h < 4; ++h)
+      value += normed[token * 8192 + h * 2048 + outrow + q] * sig(acc[h][q]);
+    output[token * 2048 + outrow + q] = 0.25f * value;
+  }
 }
